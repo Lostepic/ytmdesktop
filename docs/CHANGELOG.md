@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.4 — Build tooling maintenance
+
+- Update the Vite build tool from 8.3.8 to 8.4.0 via [Dependabot PR #96](https://github.com/Lostepic/ytmdesktop/pull/96). This does not change the Electron runtime or add player features.
+- Rebuild the Windows, macOS (Intel and Apple Silicon), and Linux downloads, including the Windows automatic-update feed.
+- Show the screenshot gallery directly on the project homepage, with quick setup notes for Echo Show 5 and Stream Deck.
+
 ## 3.5.3 — Settings fit on small displays
 
 - Keep Settings inside the player display's usable area, including the Echo Show 5 through spacedesk. Opening Settings no longer places the title bar above the screen.

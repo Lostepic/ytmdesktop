@@ -55,7 +55,7 @@ See the [installation and update guide](docs/USER-GUIDE.md#downloads-and-updates
 - **Make the player your own.** Choose a built-in theme, use the compact mini-player, control playback with global shortcuts, or pick up where you left off when you launch the app.
 - **Use a smaller screen.** Small Display mode gives you large playback controls, swipeable browsing, search, and an Up Next queue that opens at the current track. Now Playing adapts to portrait and landscape.
 - **Tune the sound.** The optional ten-band EQ has presets, a preamp, and automatic headroom. It changes the tone, not the quality of the stream supplied by YouTube Music.
-- **Connect your desktop tools.** Pair a compatible Stream Deck connector, export now-playing data locally for OBS, or enable Discord Rich Presence, Last.fm, ListenBrainz, or SponsorBlock. Optional performance telemetry stays on your device.
+- **Connect your desktop tools.** Pair a compatible Stream Deck connector, export now-playing data locally for OBS, or enable Discord Rich Presence, ListenBrainz, or SponsorBlock. Optional performance telemetry stays on your device.
 
 ## Quick setup
 

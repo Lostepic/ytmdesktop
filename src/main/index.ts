@@ -33,7 +33,6 @@ import { MemoryStoreSchema, StoreSchema, ThemePreset, TrayIconStyle } from "../s
 import CompanionServer from "./integrations/companion-server";
 import CustomCSS from "./integrations/custom-css";
 import DiscordPresence from "./integrations/discord-presence";
-import LastFM from "./integrations/last-fm";
 import NowPlayingNotifications from "./integrations/notifications";
 import VolumeRatio from "./integrations/volume-ratio";
 import Enhancements from "./integrations/enhancements";
@@ -182,7 +181,6 @@ Menu.setApplicationMenu(builtMenu);
 const companionServer = new CompanionServer();
 const customCss = new CustomCSS();
 const discordPresence = new DiscordPresence();
-const lastFMScrobbler = new LastFM();
 const enhancements = new Enhancements();
 const nowPlayingNotifications = new NowPlayingNotifications();
 const ratioVolume = new VolumeRatio();
@@ -393,6 +391,9 @@ const store = new Conf<StoreSchema>({
   cwd: app.getPath("userData"),
   projectVersion: app.getVersion(),
   watch: true,
+  // Without the cache every store.get() re-reads and re-parses config.json from disk, and several
+  // run for each player state event. Cached values are frozen: copy before changing one.
+  cache: true,
   defaults: {
     metadata: {
       version: 1
@@ -430,7 +431,6 @@ const store = new Conf<StoreSchema>({
       discordPresenceEnabled: false,
       discordShowPlaybackButton: true,
       discordActivityDisplay: 1,
-      lastFMEnabled: false,
       sponsorBlockEnabled: false,
       sponsorBlockSkipIntros: false,
       sponsorBlockSkipOutros: false,
@@ -462,14 +462,6 @@ const store = new Conf<StoreSchema>({
       windowBounds: null,
       windowMaximized: false
     },
-    lastfm: {
-      // Last FM Keys belong to @Alipoodle
-      api_key: "2a69bcf769a7a28a8bf2f6a5100accad",
-      secret: "46eea23770a459a49eb4d26cbf46b41c",
-      token: null,
-      sessionKey: null,
-      scrobblePercent: 50
-    },
     developer: {
       enableDevTools: false
     }
@@ -489,11 +481,6 @@ const store = new Conf<StoreSchema>({
         store.set("appearance.zoom", 100);
       }
     },
-    ">=2.0.1": store => {
-      if (!store.has("lastfm.scrobblePercent")) {
-        store.set("lastfm.scrobblePercent", 50);
-      }
-    },
     ">=2.0.7": store => {
       if (!store.has("appearance.trayIconStyle")) {
         store.set("appearance.trayIconStyle", 0);
@@ -501,10 +488,25 @@ const store = new Conf<StoreSchema>({
     }
   }
 });
+// Last.fm support was removed. Older versions stored its settings, a session key and the
+// shared API credentials in config.json, so they are dropped from existing installs.
+// This runs before any change listener is registered, so it is silent.
+{
+  const legacyStore = store as unknown as Conf<Record<string, unknown>>;
+  if (legacyStore.has("lastfm")) legacyStore.delete("lastfm");
+  if (legacyStore.has("integrations.lastFMEnabled")) legacyStore.delete("integrations.lastFMEnabled");
+}
 const persistedState = store.get("state");
 lastUrl = persistedState.lastUrl;
 lastVideoId = persistedState.lastVideoId;
 lastPlaylistId = persistedState.lastPlaylistId;
+
+// The music view hosts remote content. It only ever receives the settings its preload uses,
+// never integration credentials.
+const ytmViewSettingsSections = ["state", "playback", "shortcuts", "appearance"] as const;
+function ytmViewSettings(state: Readonly<StoreSchema>) {
+  return Object.fromEntries(ytmViewSettingsSections.map(section => [section, state[section]]));
+}
 
 store.onDidAnyChange(async (newState, oldState) => {
   if (settingsWindow !== null && !settingsWindow.webContents.isDestroyed()) {
@@ -512,7 +514,7 @@ store.onDidAnyChange(async (newState, oldState) => {
   }
 
   if (ytmView !== null && !ytmView.webContents.isDestroyed()) {
-    ytmView.webContents.send("settings:stateChanged", newState, oldState);
+    ytmView.webContents.send("settings:stateChanged", ytmViewSettings(newState), ytmViewSettings(oldState));
   }
   if (
     mainWindow &&
@@ -528,7 +530,7 @@ store.onDidAnyChange(async (newState, oldState) => {
   }
 
   // Setting start on boot in development tends to cause a blank electron executable to start on boot so let's never set that
-  if (process.env.NODE_ENV !== "development") {
+  if (process.env.NODE_ENV !== "development" && newState.general.startOnBoot !== oldState.general.startOnBoot) {
     app.setLoginItemSettings({
       openAtLogin: newState.general.startOnBoot
     });
@@ -647,17 +649,6 @@ store.onDidAnyChange(async (newState, oldState) => {
   } else if (!newState.integrations.discordPresenceEnabled && oldState.integrations.discordPresenceEnabled) {
     discordPresence.disable();
     log.info("Integration disabled: Discord presence");
-  }
-
-  if (newState.integrations.lastFMEnabled) {
-    lastFMScrobbler.provide(store, memoryStore);
-  }
-  if (newState.integrations.lastFMEnabled && !oldState.integrations.lastFMEnabled) {
-    lastFMScrobbler.enable();
-    log.info("Integration enabled: Last.fm");
-  } else if (!newState.integrations.lastFMEnabled && oldState.integrations.lastFMEnabled) {
-    lastFMScrobbler.disable();
-    log.info("Integration disabled: Last.fm");
   }
 
   if (anyShortcutChanged(newState, oldState)) registerShortcuts();
@@ -1064,6 +1055,12 @@ function sendSettingsWindowStateIpc() {
   }
 }
 
+// The music view is absent while it is being recreated and after the crash-loop guard gives up.
+function sendRemoteCommand(command: string, value?: unknown): void {
+  if (!ytmView || ytmView.webContents.isDestroyed()) return;
+  ytmView.webContents.send("remoteControl:execute", command, value);
+}
+
 function senderIs(sender: WebContents, owner: BrowserWindow | WebContentsView | null): boolean {
   return !!owner && !owner.webContents.isDestroyed() && sender === owner.webContents;
 }
@@ -1163,9 +1160,8 @@ function urlIsGoogleAccountsDomain(url: URL): boolean {
   // https://www.google.com/supported_domains
   // prettier-ignore
   const supportedDomains = [".google.com",".google.ad",".google.ae",".google.com.af",".google.com.ag",".google.al",".google.am",".google.co.ao",".google.com.ar",".google.as",".google.at",".google.com.au",".google.az",".google.ba",".google.com.bd",".google.be",".google.bf",".google.bg",".google.com.bh",".google.bi",".google.bj",".google.com.bn",".google.com.bo",".google.com.br",".google.bs",".google.bt",".google.co.bw",".google.by",".google.com.bz",".google.ca",".google.cd",".google.cf",".google.cg",".google.ch",".google.ci",".google.co.ck",".google.cl",".google.cm",".google.cn",".google.com.co",".google.co.cr",".google.com.cu",".google.cv",".google.com.cy",".google.cz",".google.de",".google.dj",".google.dk",".google.dm",".google.com.do",".google.dz",".google.com.ec",".google.ee",".google.com.eg",".google.es",".google.com.et",".google.fi",".google.com.fj",".google.fm",".google.fr",".google.ga",".google.ge",".google.gg",".google.com.gh",".google.com.gi",".google.gl",".google.gm",".google.gr",".google.com.gt",".google.gy",".google.com.hk",".google.hn",".google.hr",".google.ht",".google.hu",".google.co.id",".google.ie",".google.co.il",".google.im",".google.co.in",".google.iq",".google.is",".google.it",".google.je",".google.com.jm",".google.jo",".google.co.jp",".google.co.ke",".google.com.kh",".google.ki",".google.kg",".google.co.kr",".google.com.kw",".google.kz",".google.la",".google.com.lb",".google.li",".google.lk",".google.co.ls",".google.lt",".google.lu",".google.lv",".google.com.ly",".google.co.ma",".google.md",".google.me",".google.mg",".google.mk",".google.ml",".google.com.mm",".google.mn",".google.com.mt",".google.mu",".google.mv",".google.mw",".google.com.mx",".google.com.my",".google.co.mz",".google.com.na",".google.com.ng",".google.com.ni",".google.ne",".google.nl",".google.no",".google.com.np",".google.nr",".google.nu",".google.co.nz",".google.com.om",".google.com.pa",".google.com.pe",".google.com.pg",".google.com.ph",".google.com.pk",".google.pl",".google.pn",".google.com.pr",".google.ps",".google.pt",".google.com.py",".google.com.qa",".google.ro",".google.ru",".google.rw",".google.com.sa",".google.com.sb",".google.sc",".google.se",".google.com.sg",".google.sh",".google.si",".google.sk",".google.com.sl",".google.sn",".google.so",".google.sm",".google.sr",".google.st",".google.com.sv",".google.td",".google.tg",".google.co.th",".google.com.tj",".google.tl",".google.tm",".google.tn",".google.to",".google.com.tr",".google.tt",".google.com.tw",".google.co.tz",".google.com.ua",".google.co.ug",".google.co.uk",".google.com.uy",".google.co.uz",".google.com.vc",".google.co.ve",".google.co.vi",".google.com.vn",".google.vu",".google.ws",".google.rs",".google.co.za",".google.co.zm",".google.co.zw",".google.cat"];
-  const domain = url.hostname.split("accounts")[1];
-  if (supportedDomains.includes(domain)) return true;
-  return false;
+  if (!url.hostname.startsWith("accounts.")) return false;
+  return supportedDomains.includes(url.hostname.slice("accounts".length));
 }
 function isPreventedNavOrRedirect(url: URL): boolean {
   return (
@@ -1839,20 +1835,6 @@ app.on("ready", async () => {
           }
         }
 
-        if ("last-fm-login" in v1Config) {
-          const usernameEmpty = v1Config["last-fm-login"]["username"] === null || v1Config["last-fm-login"]["username"].trim() === "";
-          const passwordEmpty = v1Config["last-fm-login"]["password"] === null || v1Config["last-fm-login"]["password"].trim() === "";
-          if (!usernameEmpty && !passwordEmpty) {
-            store.set("integrations.lastFMEnabled", true);
-
-            await dialog.showMessageBox({
-              type: "info",
-              message: "Last.fm",
-              detail: "Last.fm configuration was found and has NOT been migrated. Re-authentication is required."
-            });
-          }
-        }
-
         await dialog.showMessageBox({
           type: "info",
           message: "Settings migrated.",
@@ -1873,7 +1855,7 @@ app.on("ready", async () => {
   // Handle main window ipc
   ipcMain.on("mainWindow:minimize", event => {
     if (mainWindow !== null) {
-      if (event.sender !== mainWindow.webContents) return;
+      if (!senderIs(event.sender, mainWindow)) return;
 
       mainWindow.minimize();
     }
@@ -1881,7 +1863,7 @@ app.on("ready", async () => {
 
   ipcMain.on("mainWindow:maximize", event => {
     if (mainWindow !== null) {
-      if (event.sender !== mainWindow.webContents) return;
+      if (!senderIs(event.sender, mainWindow)) return;
 
       mainWindow.maximize();
     }
@@ -1889,7 +1871,7 @@ app.on("ready", async () => {
 
   ipcMain.on("mainWindow:restore", event => {
     if (mainWindow !== null) {
-      if (event.sender !== mainWindow.webContents) return;
+      if (!senderIs(event.sender, mainWindow)) return;
 
       mainWindow.restore();
     }
@@ -1897,7 +1879,7 @@ app.on("ready", async () => {
 
   ipcMain.on("mainWindow:close", event => {
     if (mainWindow !== null) {
-      if (event.sender !== mainWindow.webContents) return;
+      if (!senderIs(event.sender, mainWindow)) return;
 
       const action = getMainWindowCloseAction();
       if (action === CloseAction.MinimizeToTray) mainWindow.hide();
@@ -1916,7 +1898,7 @@ app.on("ready", async () => {
 
   // Handle settings window ipc
   ipcMain.on("settingsWindow:open", event => {
-    if (event.sender !== mainWindow.webContents) return;
+    if (!senderIs(event.sender, mainWindow)) return;
 
     createOrShowSettingsWindow();
   });
@@ -1929,7 +1911,7 @@ app.on("ready", async () => {
 
   ipcMain.on("settingsWindow:minimize", event => {
     if (settingsWindow !== null) {
-      if (event.sender !== settingsWindow.webContents) return;
+      if (!senderIs(event.sender, settingsWindow)) return;
 
       settingsWindow.minimize();
     }
@@ -1937,7 +1919,7 @@ app.on("ready", async () => {
 
   ipcMain.on("settingsWindow:maximize", event => {
     if (settingsWindow !== null) {
-      if (event.sender !== settingsWindow.webContents) return;
+      if (!senderIs(event.sender, settingsWindow)) return;
 
       settingsWindow.maximize();
     }
@@ -1945,7 +1927,7 @@ app.on("ready", async () => {
 
   ipcMain.on("settingsWindow:restore", event => {
     if (settingsWindow !== null) {
-      if (event.sender !== settingsWindow.webContents) return;
+      if (!senderIs(event.sender, settingsWindow)) return;
 
       settingsWindow.restore();
     }
@@ -1953,14 +1935,14 @@ app.on("ready", async () => {
 
   ipcMain.on("settingsWindow:close", event => {
     if (settingsWindow !== null) {
-      if (event.sender !== settingsWindow.webContents) return;
+      if (!senderIs(event.sender, settingsWindow)) return;
 
       settingsWindow.close();
     }
   });
 
   ipcMain.on("settingsWindow:restartapplication", event => {
-    if (event.sender !== settingsWindow.webContents) return;
+    if (!senderIs(event.sender, settingsWindow)) return;
 
     app.relaunch();
     app.quit();
@@ -1969,7 +1951,7 @@ app.on("ready", async () => {
   // Handle ytm view ipc
   ipcMain.on("ytmView:loaded", event => {
     if (ytmView !== null && mainWindow !== null) {
-      if (event.sender !== ytmView.webContents) return;
+      if (!senderIs(event.sender, ytmView)) return;
 
       showYTMView();
       if (store.get("developer.enableDevTools")) {
@@ -2023,24 +2005,37 @@ app.on("ready", async () => {
     playerStateStore.updateVideoState(state);
   });
 
+  // The payloads below are assembled inside the YouTube Music page. A shape this app does not
+  // expect must be dropped rather than throw, since an uncaught error here ends the application.
   ipcMain.on("ytmView:videoDataChanged", (event, videoDetails, playlistId, album, likeStatus, hasFullMetadata) => {
     if (!senderIs(event.sender, ytmView) || !videoDetails || typeof videoDetails.videoId !== "string") return;
+    const safePlaylistId = typeof playlistId === "string" ? playlistId : null;
+    const safeAlbum = album && typeof album.id === "string" && typeof album.text === "string" ? { id: album.id, text: album.text } : null;
 
+    try {
+      playerStateStore.updateVideoDetails(videoDetails, safePlaylistId, safeAlbum, likeStatus, hasFullMetadata === true);
+    } catch (error) {
+      log.warn("Ignored malformed video details from the music view", error instanceof Error ? error.message : error);
+      return;
+    }
     lastVideoId = videoDetails.videoId;
-    lastPlaylistId = playlistId;
-
-    playerStateStore.updateVideoDetails(videoDetails, playlistId, album, likeStatus, hasFullMetadata);
+    lastPlaylistId = safePlaylistId;
   });
 
   ipcMain.on("ytmView:storeStateChanged", (event, queue, likeStatus, volume, muted, adPlaying) => {
     if (!senderIs(event.sender, ytmView) || typeof volume !== "number" || volume < 0 || volume > 100) return;
 
-    playerStateStore.updateFromStore(queue, likeStatus, volume, muted, adPlaying);
+    try {
+      playerStateStore.updateFromStore(queue, likeStatus, volume, muted, adPlaying);
+    } catch (error) {
+      log.warn("Ignored malformed player state from the music view", error instanceof Error ? error.message : error);
+    }
   });
 
   ipcMain.on("ytmView:switchFocus", (event, context) => {
     if (!senderIs(event.sender, ytmView) && !senderIs(event.sender, mainWindow)) return;
     if (context !== "main" && context !== "ytm") return;
+    if (!mainWindow || mainWindow.isDestroyed() || !ytmView || ytmView.webContents.isDestroyed()) return;
 
     if (context === "main") {
       if (mainWindow && ytmView.webContents.isFocused()) {
@@ -2055,14 +2050,14 @@ app.on("ready", async () => {
 
   ipcMain.on("ytmView:navigateDefault", event => {
     if (ytmView) {
-      if (event.sender !== mainWindow.webContents) return;
+      if (!senderIs(event.sender, mainWindow)) return;
 
       ytmView.webContents.loadURL("https://music.youtube.com/");
     }
   });
 
   ipcMain.on("ytmView:recreate", event => {
-    if (event.sender !== mainWindow.webContents) return;
+    if (!senderIs(event.sender, mainWindow)) return;
 
     if (ytmView) {
       disposeYTMView();
@@ -2101,7 +2096,7 @@ app.on("ready", async () => {
   ipcMain.on("settings:setMany", (event, values: Partial<StoreSchema>) => {
     if (!senderIs(event.sender, settingsWindow) || !values || typeof values !== "object" || Array.isArray(values)) return;
 
-    const allowedSections = new Set<keyof StoreSchema>(["general", "appearance", "playback", "integrations", "shortcuts", "lastfm"]);
+    const allowedSections = new Set<keyof StoreSchema>(["general", "appearance", "playback", "integrations", "shortcuts"]);
     const entries = Object.entries(values).filter(
       ([key, value]) => allowedSections.has(key as keyof StoreSchema) && value && typeof value === "object" && !Array.isArray(value)
     );
@@ -2115,8 +2110,11 @@ app.on("ready", async () => {
   });
 
   ipcMain.handle("settings:get", (event, key: string) => {
-    if (!senderIs(event.sender, mainWindow) && !senderIs(event.sender, settingsWindow) && !senderIs(event.sender, ytmView)) return;
     if (typeof key !== "string") return;
+    if (senderIs(event.sender, ytmView)) {
+      const section = key.split(".")[0] as (typeof ytmViewSettingsSections)[number];
+      if (!ytmViewSettingsSections.includes(section)) return;
+    } else if (!senderIs(event.sender, mainWindow) && !senderIs(event.sender, settingsWindow)) return;
 
     return store.get(key);
   });
@@ -2174,19 +2172,19 @@ app.on("ready", async () => {
 
   // Handle app ipc
   ipcMain.handle("app:getVersion", event => {
-    if (event.sender !== settingsWindow.webContents) return;
+    if (!senderIs(event.sender, settingsWindow)) return;
 
     return app.getVersion();
   });
 
   ipcMain.on("app:openRepository", event => {
-    if (!settingsWindow || event.sender !== settingsWindow.webContents) return;
+    if (!senderIs(event.sender, settingsWindow)) return;
 
     void shell.openExternal(`https://github.com/${YTMD_UPDATE_FEED_OWNER}/${YTMD_UPDATE_FEED_REPOSITORY}`);
   });
 
   ipcMain.on("app:checkForUpdates", event => {
-    if (event.sender !== settingsWindow.webContents) return;
+    if (!senderIs(event.sender, settingsWindow)) return;
 
     // autoUpdater downloads automatically and calling checkForUpdates causes duplicate install
     if (!appUpdateAvailable && !appUpdateDownloaded) {
@@ -2195,19 +2193,19 @@ app.on("ready", async () => {
   });
 
   ipcMain.handle("app:isUpdateAvailable", event => {
-    if (event.sender !== settingsWindow.webContents) return;
+    if (!senderIs(event.sender, settingsWindow)) return;
 
     return appUpdateAvailable;
   });
 
   ipcMain.handle("app:isUpdateDownloaded", event => {
-    if (event.sender !== settingsWindow.webContents) return;
+    if (!senderIs(event.sender, settingsWindow)) return;
 
     return appUpdateDownloaded;
   });
 
   ipcMain.on("app:restartApplicationForUpdate", event => {
-    if (mainWindow && event.sender !== mainWindow.webContents && settingsWindow && event.sender !== settingsWindow.webContents) return;
+    if (!senderIs(event.sender, mainWindow) && !senderIs(event.sender, settingsWindow)) return;
 
     // Electron explicitly will not call before-quit until after all the windows have closed, requiring us to have set that the application is quitting before hand
     applicationQuitting = true;
@@ -2218,7 +2216,7 @@ app.on("ready", async () => {
 
   // Create the permission handlers
   session.fromPartition(app.isPackaged ? "persist:ytmview" : "persist:ytmview-dev").setPermissionCheckHandler((webContents, permission) => {
-    if (webContents == ytmView.webContents) {
+    if (ytmView && webContents === ytmView.webContents) {
       if (permission === "fullscreen") {
         return true;
       }
@@ -2227,7 +2225,7 @@ app.on("ready", async () => {
     return false;
   });
   session.fromPartition(app.isPackaged ? "persist:ytmview" : "persist:ytmview-dev").setPermissionRequestHandler((webContents, permission, callback) => {
-    if (webContents == ytmView.webContents) {
+    if (ytmView && webContents === ytmView.webContents) {
       if (permission === "fullscreen") {
         return callback(true);
       }
@@ -2269,21 +2267,21 @@ app.on("ready", async () => {
       label: "Play/Pause",
       type: "normal",
       click: () => {
-        ytmView.webContents.send("remoteControl:execute", "playPause");
+        sendRemoteCommand("playPause");
       }
     },
     {
       label: "Previous",
       type: "normal",
       click: () => {
-        ytmView.webContents.send("remoteControl:execute", "previous");
+        sendRemoteCommand("previous");
       }
     },
     {
       label: "Next",
       type: "normal",
       click: () => {
-        ytmView.webContents.send("remoteControl:execute", "next");
+        sendRemoteCommand("next");
       }
     },
     {
@@ -2379,13 +2377,6 @@ app.on("ready", async () => {
     discordPresence.provide(memoryStore, store.get("integrations.discordShowPlaybackButton") ?? true, store.get("integrations.discordActivityDisplay") ?? 1);
     discordPresence.enable();
     log.info("Integration enabled: Discord presence");
-  }
-
-  // LastFM
-  if (store.get("integrations").lastFMEnabled) {
-    lastFMScrobbler.provide(store, memoryStore);
-    lastFMScrobbler.enable();
-    log.info("Integration enabled: Last.fm");
   }
 
   nativeTheme.on("updated", setTrayIcon);

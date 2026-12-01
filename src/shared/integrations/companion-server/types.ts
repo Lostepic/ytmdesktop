@@ -8,3 +8,6 @@ export type AuthToken = {
     version: number;
   };
 };
+
+/** Prefix of the argument that carries the encoded app name to the authorization window. It must not start with "-" or "/". */
+export const COMPANION_APP_NAME_ARGUMENT = "ytmd-companion-app-name=";

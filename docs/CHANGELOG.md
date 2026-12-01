@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.5.5 — Security and reliability hardening
+
+- Remove Last.fm scrobbling and the Last.fm API credentials that were built into the app. Existing installs drop their stored Last.fm settings and session on first launch. ListenBrainz scrobbling is unchanged.
+- Fix a crash that any local program, or a website open in a browser, could trigger while the companion server was enabled: a realtime connection with a malformed token is now refused instead of ending the app.
+- Refuse companion WebSocket connections from websites and requests that reach the server under a foreign host name (DNS rebinding). Stream Deck and other local clients are unaffected; the CORS wildcard setting still opts in to browser clients.
+- Stop sharing integration credentials with the YouTube Music view. It now receives only the playback, appearance, shortcut and restore settings it uses.
+- Ignore malformed player data from the YouTube Music page instead of crashing, and keep tray and permission handling safe while the music view is restarting.
+- Validate video and playlist identifiers sent through the companion API, include the digit 9 in pairing codes, and pass the pairing app name to the approval window in an encoded form.
+- Apply custom CSS changes one at a time and debounce file saves so repeated edits cannot leave an old style sheet behind.
+- Keep settings in memory instead of re-reading the settings file several times a second during playback, verify companion tokens without decrypting them on every request, and update the start-on-boot registration only when that setting changes.
+- Add a content security policy to the app's own windows and limit notification artwork downloads to YouTube's image hosts, with a size and time limit.
+- Run dependency install scripts only for the two packages that need them, wait three days before adopting newly published dependency versions, and give release builds read-only repository access until the final publish step.
+- Publish releases as drafts until every download is uploaded, and never replace installers on a published release when a release build is re-run.
+- Support optional Windows code signing: release builds are signed when a WINDOWS_CERTIFICATE secret is configured and are unchanged otherwise.
+
 ## 3.5.4 — Build tooling maintenance
 
 - Update the Vite build tool from 8.3.8 to 8.4.0 via [Dependabot PR #96](https://github.com/Lostepic/ytmdesktop/pull/96). This does not change the Electron runtime or add player features.

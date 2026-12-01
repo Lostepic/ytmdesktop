@@ -1,7 +1,7 @@
 {
   "name": "youtube-music-desktop-app",
   "productName": "YTM Desktop",
-  "version": "3.5.4",
+  "version": "3.5.5",
   "description": "An independent, open-source desktop client for YouTube Music",
   "main": ".vite/main/index.cjs",
   "private": true,
@@ -101,5 +101,13 @@
   "resolutions": {
     "tar": "^7.5.22",
     "tmp": "^0.2.7"
+  },
+  "dependenciesMeta": {
+    "electron-winstaller": {
+      "built": true
+    },
+    "esbuild": {
+      "built": true
+    }
   }
 }

@@ -19,7 +19,8 @@ async function getUnusedCode() {
         resolve(null);
       }
 
-      code = `${crypto.randomInt(0, 9)}${crypto.randomInt(0, 9)}${crypto.randomInt(0, 9)}${crypto.randomInt(0, 9)}`;
+      // randomInt's upper bound is exclusive, so 10 is needed for the digit 9 to appear.
+      code = `${crypto.randomInt(0, 10)}${crypto.randomInt(0, 10)}${crypto.randomInt(0, 10)}${crypto.randomInt(0, 10)}`;
       if (!temporaryCodeMap[code]) {
         clearInterval(interval);
         resolve(code);
@@ -86,34 +87,44 @@ export function createAuthToken(store: Conf<StoreSchema>, appId: string, appVers
   return token;
 }
 
-export function isAuthValid(store: Conf<StoreSchema>, authToken: string): [boolean, string] {
-  if (!authToken) return [false, null];
+// Decrypting and parsing the token list is comparatively expensive and used to run for every request.
+// The decoded list is kept until the encrypted value in the store changes.
+let cachedEncryptedTokens: string | null = null;
+let cachedTokenIds = new Map<string, string>();
+
+function getTokenIds(store: Conf<StoreSchema>): Map<string, string> {
+  const encryptedTokens = store.get("integrations")?.companionServerAuthTokens;
+  if (typeof encryptedTokens !== "string" || !encryptedTokens) {
+    cachedEncryptedTokens = null;
+    cachedTokenIds = new Map();
+    return cachedTokenIds;
+  }
+  if (encryptedTokens === cachedEncryptedTokens) return cachedTokenIds;
+
+  const tokenIds = new Map<string, string>();
+  try {
+    const authTokens: unknown = JSON.parse(safeStorage.decryptString(Buffer.from(encryptedTokens, "hex")));
+    if (Array.isArray(authTokens)) {
+      for (const authSession of authTokens as Partial<AuthToken>[]) {
+        if (typeof authSession?.token === "string" && typeof authSession.id === "string") tokenIds.set(authSession.token, authSession.id);
+      }
+    }
+  } catch {
+    /* tokenIds will just be empty */
+  }
+  cachedEncryptedTokens = encryptedTokens;
+  cachedTokenIds = tokenIds;
+  return tokenIds;
+}
+
+export function isAuthValid(store: Conf<StoreSchema>, authToken: unknown): [boolean, string] {
+  // Socket clients choose the type of their handshake token. Anything but a
+  // non-empty string of a sane length is rejected before it reaches the hash.
+  if (typeof authToken !== "string" || authToken.length === 0 || authToken.length > 2048) return [false, null];
 
   const authTokenHash = crypto.createHash("sha256").update(authToken).digest("hex");
-
-  let authTokens: AuthToken[] = [];
-  try {
-    const decryptedAuthTokens = safeStorage.decryptString(Buffer.from(store.get("integrations").companionServerAuthTokens, "hex"));
-    authTokens = JSON.parse(decryptedAuthTokens);
-  } catch {
-    /* authTokens will just be an empty array */
-  }
-
-  let validSession = false;
-  let id = null;
-  for (const authSession of authTokens) {
-    if (authSession.token == authTokenHash) {
-      id = authSession.id;
-      validSession = true;
-      break;
-    }
-  }
-
-  if (validSession) {
-    return [true, id];
-  }
-
-  return [false, null];
+  const id = getTokenIds(store).get(authTokenHash);
+  return id === undefined ? [false, null] : [true, id];
 }
 
 export function isAuthValidMiddleware(store: Conf<StoreSchema>, request: FastifyRequest, response: FastifyReply, next: HookHandlerDoneFunction) {

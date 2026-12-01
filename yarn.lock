@@ -5314,5 +5314,10 @@ __metadata:
     vue: "npm:^3.5.46"
     vue-eslint-parser: "npm:^10.4.2"
     vue-tsc: "npm:^3.3.14"
+  dependenciesMeta:
+    electron-winstaller:
+      built: true
+    esbuild:
+      built: true
   languageName: unknown
   linkType: soft

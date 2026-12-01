@@ -10,6 +10,9 @@ updates:
       time: "06:00"
       timezone: Europe/London
     open-pull-requests-limit: 10
+    # Keep this longer than npmMinimalAgeGate in .yarnrc.yml so Yarn can resolve what Dependabot proposes.
+    cooldown:
+      default-days: 4
     rebase-strategy: auto
     versioning-strategy: increase-if-necessary
     ignore:

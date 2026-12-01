@@ -29,7 +29,6 @@ const [
   playback,
   integrations,
   shortcuts,
-  lastFM,
   initialEqualizerStatus
 ] = await Promise.all([
   window.ytmd.getAppVersion(),
@@ -41,7 +40,6 @@ const [
   store.get("playback"),
   store.get("integrations"),
   store.get("shortcuts"),
-  store.get("lastfm"),
   memoryStore.get("equalizerStatus")
 ]);
 
@@ -129,7 +127,6 @@ const companionServerCORSWildcardEnabled = ref<boolean>(integrations.companionSe
 const discordPresenceEnabled = ref<boolean>(integrations.discordPresenceEnabled);
 const discordShowPlaybackButton = ref<boolean>(integrations.discordShowPlaybackButton ?? true);
 const discordActivityDisplay = ref<number>(integrations.discordActivityDisplay ?? 1);
-const lastFMEnabled = ref<boolean>(integrations.lastFMEnabled);
 const sponsorBlockEnabled = ref<boolean>(integrations.sponsorBlockEnabled ?? false);
 const sponsorBlockSkipIntros = ref<boolean>(integrations.sponsorBlockSkipIntros ?? false);
 const sponsorBlockSkipOutros = ref<boolean>(integrations.sponsorBlockSkipOutros ?? false);
@@ -152,9 +149,6 @@ const shortcutsVolumeDelta = ref<number>(shortcuts.volumeDelta ?? 10);
 const shortcutShuffle = ref<string>(shortcuts.shuffle ?? "");
 const shortcutNavigateBack = ref<string>(shortcuts.navigateBack ?? "");
 const shortcutNavigateForward = ref<string>(shortcuts.navigateForward ?? "");
-
-const lastFMSessionKey = ref<string>(lastFM.sessionKey);
-const scrobblePercent = ref<number>(lastFM.scrobblePercent);
 
 store.onDidAnyChange(async newState => {
   disableHardwareAcceleration.value = newState.general.disableHardwareAcceleration;
@@ -186,7 +180,6 @@ store.onDidAnyChange(async newState => {
   discordPresenceEnabled.value = newState.integrations.discordPresenceEnabled;
   discordShowPlaybackButton.value = newState.integrations.discordShowPlaybackButton ?? true;
   discordActivityDisplay.value = newState.integrations.discordActivityDisplay ?? 1;
-  lastFMEnabled.value = newState.integrations.lastFMEnabled;
   sponsorBlockEnabled.value = newState.integrations.sponsorBlockEnabled ?? false;
   sponsorBlockSkipIntros.value = newState.integrations.sponsorBlockSkipIntros ?? false;
   sponsorBlockSkipOutros.value = newState.integrations.sponsorBlockSkipOutros ?? false;
@@ -195,8 +188,6 @@ store.onDidAnyChange(async newState => {
   pluginManagerEnabled.value = newState.integrations.pluginManagerEnabled ?? false;
   localTelemetryEnabled.value = newState.integrations.localTelemetryEnabled ?? false;
   pluginPermissionGrants.value = newState.integrations.pluginPermissionGrants ?? {};
-  lastFMSessionKey.value = newState.lastfm.sessionKey;
-  scrobblePercent.value = newState.lastfm.scrobblePercent;
 
   shortcutPlayPause.value = newState.shortcuts.playPause;
   shortcutNext.value = newState.shortcuts.next;
@@ -287,7 +278,6 @@ async function settingsChanged() {
       discordPresenceEnabled: discordPresenceEnabled.value,
       discordShowPlaybackButton: discordShowPlaybackButton.value,
       discordActivityDisplay: discordActivityDisplay.value,
-      lastFMEnabled: lastFMEnabled.value,
       sponsorBlockEnabled: sponsorBlockEnabled.value,
       sponsorBlockSkipIntros: sponsorBlockSkipIntros.value,
       sponsorBlockSkipOutros: sponsorBlockSkipOutros.value,
@@ -308,9 +298,6 @@ async function settingsChanged() {
       shuffle: shortcutShuffle.value,
       navigateBack: shortcutNavigateBack.value,
       navigateForward: shortcutNavigateForward.value
-    },
-    lastfm: {
-      scrobblePercent: scrobblePercent.value
     }
   });
 }
@@ -435,13 +422,6 @@ function checkForUpdates() {
 
 function openRepository() {
   window.ytmd.openRepository();
-}
-
-async function logoutLastFM() {
-  store.set("lastfm.sessionKey", null);
-  lastFMEnabled.value = false;
-  lastFMSessionKey.value = null;
-  await settingsChanged();
 }
 
 window.ytmd.handleCheckingForUpdate(() => {
@@ -890,36 +870,6 @@ window.ytmd.handleUpdateDownloaded(() => {
             <p class="discord-failure">Discord is unavailable. Reconnecting automatically.</p>
             <button @click="restartDiscordPresence">Retry</button>
           </div>
-          <YTMDSetting
-            v-model="lastFMEnabled"
-            type="checkbox"
-            name="Last.fm scrobbling"
-            :disabled="!safeStorageAvailable"
-            disabled-message="This integration cannot be enabled due to safeStorage being unavailable"
-            @change="settingsChanged"
-          />
-          <div v-if="lastFMEnabled" class="setting indented">
-            <div class="name-with-description">
-              <p class="description">
-                User is Authenticated:
-                <span v-if="lastFMSessionKey" style="color: #4caf50">Yes</span>
-                <span v-else style="color: #ff1100">No</span>
-              </p>
-            </div>
-            <button v-if="lastFMSessionKey" @click="logoutLastFM">Logout</button>
-          </div>
-          <YTMDSetting
-            v-if="lastFMEnabled"
-            v-model="scrobblePercent"
-            class="settings indented"
-            type="range"
-            name="Scrobble percent"
-            description="Determines when a song is scrobbled"
-            min="50"
-            max="95"
-            step="5"
-            @change="settingsChanged"
-          />
         </div>
 
         <div v-if="currentTab === 5 || settingsSearch.trim()" class="shortcuts-tab">

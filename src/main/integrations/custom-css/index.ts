@@ -1,6 +1,7 @@
-import { ipcMain, WebContentsView } from "electron";
+import { WebContentsView } from "electron";
 import fs from "fs";
 import Conf from "conf";
+import log from "electron-log";
 
 import IIntegration from "../integration";
 import { StoreSchema } from "~shared/store/schema";
@@ -13,9 +14,12 @@ export default class CustomCSS implements IIntegration {
 
   private customCSSKey: string | null = null;
   private storeListener: (() => void) | null = null;
-  private ipcListener: () => void | null = null;
 
   private currentWatcher: fs.FSWatcher | null = null;
+  private watchDebounce: NodeJS.Timeout | null = null;
+  // Removing and inserting CSS are asynchronous. Running them strictly one after another keeps
+  // overlapping updates (file saves, reloads, setting changes) from leaving a stale sheet behind.
+  private pending: Promise<void> = Promise.resolve();
 
   public provide(store: Conf<StoreSchema>, ytmView: WebContentsView): void {
     let ytmViewChanged = false;
@@ -37,40 +41,31 @@ export default class CustomCSS implements IIntegration {
 
   public enable(): void {
     this.isEnabled = true;
-    if (this.ytmView === null || this.customCSSKey) return;
+    if (!this.ytmView || this.customCSSKey) return;
 
-    this.injectCSS();
+    this.updateCSS();
 
     // Listen to updates to the custom CSS file
     if (this.storeListener) {
       this.storeListener();
       this.storeListener = null;
     }
-    this.storeListener = this.store.onDidChange("appearance", (oldState, newState) => {
-      if (newState.customCSSEnabled && oldState.customCSSPath != newState.customCSSPath) {
+    this.storeListener = this.store.onDidChange("appearance", (newState, oldState) => {
+      if (newState?.customCSSEnabled && oldState?.customCSSPath != newState.customCSSPath) {
         this.updateCSS();
       }
     });
   }
 
   public disable(): void {
-    this.removeCSS();
     this.isEnabled = false;
     this.hasInjectedOnce = false;
-
-    if (this.currentWatcher) {
-      this.currentWatcher.close();
-      this.currentWatcher = null;
-    }
+    this.enqueue(() => this.removeCSS());
+    this.closeWatcher();
 
     if (this.storeListener) {
       this.storeListener();
       this.storeListener = null;
-    }
-
-    if (this.ipcListener) {
-      ipcMain.removeListener("ytmView:loaded", this.ipcListener);
-      this.ipcListener = null;
     }
   }
 
@@ -79,82 +74,102 @@ export default class CustomCSS implements IIntegration {
   }
 
   public updateCSS(): void {
-    if (this.isEnabled) {
-      this.removeCSS();
-      this.injectCSS();
-    }
+    this.enqueue(async () => {
+      if (!this.isEnabled) return;
+      await this.removeCSS();
+      await this.injectCSS();
+    });
   }
 
   // --------------------------------------------------
 
-  private injectCSS() {
-    if (!this.ytmView) {
-      return;
-    }
+  private enqueue(operation: () => Promise<void>): void {
+    this.pending = this.pending.then(operation).catch(error => {
+      log.warn("Custom CSS update failed", error instanceof Error ? error.message : error);
+    });
+  }
+
+  private usableView(): WebContentsView | null {
+    return this.ytmView && !this.ytmView.webContents.isDestroyed() ? this.ytmView : null;
+  }
+
+  private async injectCSS(): Promise<void> {
+    const view = this.usableView();
+    if (!view) return;
     this.hasInjectedOnce = true;
 
     const cssPath: string | null = this.store.get("appearance.customCSSPath");
-    if (cssPath && fs.existsSync(cssPath)) {
-      const content: string = fs.readFileSync(cssPath, "utf8");
-
-      /* To do in the future...
-        Have an alternative means of checking if YTM has loaded
-        as I'd rather keep away from constantly having an event for if `ytmView:loaded` is emitted
-        and only needed for the initial load of the app */
-      if (this.ipcListener) {
-        ipcMain.removeListener("ytmView:loaded", this.ipcListener);
-      }
-      this.ipcListener = () => {
-        this.ytmView.webContents.insertCSS(content).then(customCssRef => {
-          this.customCSSKey = customCssRef;
-        });
-      };
-      ipcMain.once("ytmView:loaded", this.ipcListener);
-
-      this.ytmView.webContents.insertCSS(content).then(customCssRef => {
-        this.refitYTMPopups();
-        this.customCSSKey = customCssRef;
-      });
-
-      this.watchCSSFile(cssPath);
+    if (!cssPath) {
+      this.closeWatcher();
+      return;
     }
+
+    let content: string;
+    try {
+      content = await fs.promises.readFile(cssPath, "utf8");
+    } catch {
+      this.closeWatcher();
+      return;
+    }
+
+    const key = await view.webContents.insertCSS(content);
+    if (view !== this.ytmView) return;
+    this.customCSSKey = key;
+    this.refitYTMPopups();
+    this.watchCSSFile(cssPath);
   }
 
-  private async removeCSS() {
-    if (this.customCSSKey === null || !this.ytmView) return;
-
-    await this.ytmView.webContents.removeInsertedCSS(this.customCSSKey);
+  private async removeCSS(): Promise<void> {
+    const key = this.customCSSKey;
+    if (key === null) return;
     this.customCSSKey = null;
+
+    const view = this.usableView();
+    if (!view) return;
+    await view.webContents.removeInsertedCSS(key);
     this.refitYTMPopups();
   }
 
-  private async watchCSSFile(newFile?: string) {
-    // Reset the file listener if it exists
+  private closeWatcher(): void {
+    if (this.watchDebounce) {
+      clearTimeout(this.watchDebounce);
+      this.watchDebounce = null;
+    }
     if (this.currentWatcher) {
       this.currentWatcher.close();
       this.currentWatcher = null;
     }
+  }
 
-    if (newFile === null) return;
+  private watchCSSFile(file: string): void {
+    this.closeWatcher();
 
     // Watch for changes to the custom CSS file
     // and update the CSS when it changes
-    this.currentWatcher = fs.watch(newFile, {}, (type, filename) => {
-      if (type === "change") {
-        this.updateCSS();
-      } else if (type === "rename") {
-        if (filename) {
-          this.store.set("appearance.customCSSPath", null);
-          this.removeCSS();
-          this.currentWatcher.close();
+    try {
+      this.currentWatcher = fs.watch(file, {}, (type, filename) => {
+        if (type === "change") {
+          // Editors report a single save as several change events.
+          if (this.watchDebounce) clearTimeout(this.watchDebounce);
+          this.watchDebounce = setTimeout(() => {
+            this.watchDebounce = null;
+            this.updateCSS();
+          }, 150);
+        } else if (type === "rename") {
+          if (filename) {
+            this.closeWatcher();
+            this.store.set("appearance.customCSSPath", null);
+            this.enqueue(() => this.removeCSS());
+          }
         }
-      }
-    });
+      });
+      this.currentWatcher.on("error", () => this.closeWatcher());
+    } catch (error) {
+      log.warn("Custom CSS file could not be watched", error instanceof Error ? error.message : error);
+    }
   }
 
-  private async refitYTMPopups() {
-    if (this.ytmView) {
-      this.ytmView.webContents.send("ytmView:refitPopups");
-    }
+  private refitYTMPopups(): void {
+    this.usableView()?.webContents.send("ytmView:refitPopups");
   }
 }

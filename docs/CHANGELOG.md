@@ -14,6 +14,7 @@
 - Run dependency install scripts only for the two packages that need them, wait three days before adopting newly published dependency versions, and give release builds read-only repository access until the final publish step.
 - Publish releases as drafts until every download is uploaded, and never replace installers on a published release when a release build is re-run.
 - Support optional Windows code signing: release builds are signed when a WINDOWS_CERTIFICATE secret is configured and are unchanged otherwise.
+- Update cross-spawn, used by ESLint and the Electron packaging tools, to 7.1.2 for the critical Windows command-injection advisory [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m). The app itself does not ship it.
 
 ## 3.5.4 — Build tooling maintenance
 

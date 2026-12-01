@@ -13,7 +13,7 @@ if (!process.versions.electron) {
 } else {
   const { app, BrowserWindow, ipcMain } = require("electron");
   app.setPath("userData", process.argv[2]);
-  const values = { general: {}, appearance: { zoom: 80 }, playback: {}, integrations: {}, shortcuts: {}, lastfm: {} };
+  const values = { general: {}, appearance: { zoom: 80 }, playback: {}, integrations: {}, shortcuts: {} };
   const saved = [];
   ipcMain.on("settings:set", (_event, key, value) => {
     saved.push([key, value]);

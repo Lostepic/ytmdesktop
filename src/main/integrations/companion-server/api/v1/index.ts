@@ -31,6 +31,7 @@ import {
   YouTubeMusicUnavailableError
 } from "../../api-shared/errors";
 import path from "node:path";
+import { COMPANION_APP_NAME_ARGUMENT } from "../../../../../shared/integrations/companion-server/types";
 
 declare const ALL_WINDOWS_VITE_DEV_SERVER_URL: string;
 
@@ -97,6 +98,9 @@ type Playlist = {
 
 const authorizationWindows: BrowserWindow[] = [];
 
+// The same character set the ytmd:// protocol handler accepts. An absent identifier is valid.
+const isYouTubeIdentifier = (value?: string) => value == null || /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+
 const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> = async (fastify, options) => {
   const sendCommand = (commandRequest: APIV1CommandRequestBodyType) => {
     const ytmView = options.getYtmView();
@@ -150,7 +154,8 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
 
         case "seekTo": {
           const position = commandRequest.data;
-          if (isNaN(position) || position < 0 || position > playerStateStore.getState().videoDetails.durationSeconds) {
+          const durationSeconds = playerStateStore.getState().videoDetails?.durationSeconds;
+          if (isNaN(position) || position < 0 || !Number.isFinite(durationSeconds) || position > durationSeconds) {
             throw new InvalidPositionError(position);
           }
           ytmView.webContents.send("remoteControl:execute", "seekTo", position);
@@ -160,7 +165,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
         case "changeVideo": {
           const videoId = commandRequest.data.videoId;
           const playlistId = commandRequest.data.playlistId;
-          if (videoId == null && playlistId == null) {
+          if ((videoId == null && playlistId == null) || !isYouTubeIdentifier(videoId) || !isYouTubeIdentifier(playlistId)) {
             throw new InvalidChangeVideoRequestError();
           }
           ytmView.webContents.send("remoteControl:execute", "navigate", {
@@ -213,7 +218,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
           const index = commandRequest.data;
           const state = playerStateStore.getState();
 
-          if (isNaN(index) || index > state.queue.items.length + state.queue.automixItems.length - 1) {
+          if (isNaN(index) || !state.queue || index > state.queue.items.length + state.queue.automixItems.length - 1) {
             throw new InvalidQueueIndexError(index);
           }
 
@@ -323,7 +328,8 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
         webPreferences: {
           ...isolatedRendererPreferences,
           preload: path.join(__dirname, `../renderer/windows/authorize-companion/preload.cjs`),
-          additionalArguments: [requestId, authData.appName, request.body.code]
+          // The app name is chosen by the requesting client. It is encoded and prefixed so it can never be read as a command line switch.
+          additionalArguments: [requestId, `${COMPANION_APP_NAME_ARGUMENT}${encodeURIComponent(authData.appName)}`, request.body.code]
         }
       });
       if (ALL_WINDOWS_VITE_DEV_SERVER_URL) authorizationWindow.loadURL(ALL_WINDOWS_VITE_DEV_SERVER_URL + "/windows/authorize-companion/index.html");

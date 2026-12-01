@@ -50,7 +50,6 @@ export type StoreSchema = {
     discordPresenceEnabled: boolean;
     discordShowPlaybackButton: boolean;
     discordActivityDisplay: number;
-    lastFMEnabled: boolean;
     sponsorBlockEnabled: boolean;
     sponsorBlockSkipIntros: boolean;
     sponsorBlockSkipOutros: boolean;
@@ -81,13 +80,6 @@ export type StoreSchema = {
     lastVideoProgress: number;
     windowBounds: Electron.Rectangle | null;
     windowMaximized: boolean;
-  };
-  lastfm: {
-    api_key: string;
-    secret: string;
-    token: string | null;
-    sessionKey: string | null;
-    scrobblePercent: number;
   };
   developer: {
     enableDevTools: boolean;

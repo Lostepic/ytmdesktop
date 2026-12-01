@@ -11,6 +11,7 @@ import cors from "@fastify/cors";
 import MemoryStore from "../../memory-store";
 import log from "electron-log";
 import { isDefinedAPIError } from "./api-shared/errors";
+import { isLocalHostHeader, isTrustedSocketOrigin } from "./api-shared/origin";
 
 export default class CompanionServer implements IIntegration {
   private listenIp = "127.0.0.1";
@@ -22,16 +23,31 @@ export default class CompanionServer implements IIntegration {
   private storeListener: (() => void) | null = null;
 
   private createServer() {
+    const corsWildcardEnabled = this.store.get("integrations.companionServerCORSWildcardEnabled", false) === true;
     this.fastifyServer = Fastify().withTypeProvider<TypeBoxTypeProvider>();
+    // The server only listens on loopback, so every legitimate client addresses it by a loopback name.
+    // Any other Host header means a browser was pointed here through DNS rebinding.
+    this.fastifyServer.addHook("onRequest", (request, reply, done) => {
+      if (!isLocalHostHeader(request.headers.host)) {
+        reply.code(403).send({ error: "FORBIDDEN" });
+        return;
+      }
+      done();
+    });
     this.fastifyServer.register(cors, {
-      origin: this.store.get("integrations.companionServerCORSWildcardEnabled", false) ? "*" : false
+      origin: corsWildcardEnabled ? "*" : false
     });
     const io = new SocketIOServer(this.fastifyServer.server, {
       transports: ["websocket"],
       allowUpgrades: false,
       // While this is websocket only we still apply cors just in case
       cors: {
-        origin: this.store.get("integrations.companionServerCORSWildcardEnabled", false) ? "*" : false
+        origin: corsWildcardEnabled ? "*" : false
+      },
+      // The cors option above does not apply to WebSocket upgrades, which browsers allow cross-origin.
+      // Without this any website could open a socket to the companion server.
+      allowRequest: (request, callback) => {
+        callback(null, isLocalHostHeader(request.headers.host) && (corsWildcardEnabled || isTrustedSocketOrigin(request.headers.origin)));
       }
     });
     this.fastifyServer.decorate("io", io);

@@ -3,10 +3,20 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import { WindowsEventArguments } from "~shared/types";
+import { COMPANION_APP_NAME_ARGUMENT } from "../../../shared/integrations/companion-server/types";
 
 const requestId = process.argv[process.argv.length - 3];
-const appName = process.argv[process.argv.length - 2];
+const appName = decodeAppName(process.argv[process.argv.length - 2]);
 const code = process.argv[process.argv.length - 1];
+
+function decodeAppName(argument: string | undefined): string {
+  if (!argument?.startsWith(COMPANION_APP_NAME_ARGUMENT)) return "";
+  try {
+    return decodeURIComponent(argument.slice(COMPANION_APP_NAME_ARGUMENT.length));
+  } catch {
+    return "";
+  }
+}
 
 contextBridge.exposeInMainWorld("ytmd", {
   sendResult: (result: boolean) => ipcRenderer.send(`companionAuthorization:result:${requestId}`, result),

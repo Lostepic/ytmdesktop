@@ -16,6 +16,15 @@ for (let i = 0; i < process.argv.length; i++) {
   }
 }
 
+// Optional Windows code signing. The release workflow sets these only when a certificate secret exists,
+// so local and unsigned builds are unaffected.
+const windowsCertificate = process.env.WINDOWS_CERTIFICATE_FILE
+  ? {
+      certificateFile: process.env.WINDOWS_CERTIFICATE_FILE,
+      certificatePassword: process.env.WINDOWS_CERTIFICATE_PASSWORD
+    }
+  : undefined;
+
 const config: ForgeConfig = {
   packagerConfig: {
     executableName: "youtube-music-desktop-app",
@@ -40,12 +49,14 @@ const config: ForgeConfig = {
       }
     ],
     appCategoryType: "public.app-category.music",
-    asar: true
+    asar: true,
+    ...(windowsCertificate ? { windowsSign: windowsCertificate } : {})
   },
   rebuildConfig: {},
   makers: [
     new MakerSquirrel({
-      iconUrl: "https://raw.githubusercontent.com/Lostepic/ytmdesktop/main/src/assets/icons/ytmd.ico"
+      iconUrl: "https://raw.githubusercontent.com/Lostepic/ytmdesktop/main/src/assets/icons/ytmd.ico",
+      ...windowsCertificate
     }),
     new MakerZIP({}, ["darwin"]),
     new MakerRpm({

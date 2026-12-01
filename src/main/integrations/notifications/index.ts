@@ -6,6 +6,20 @@ import https from "https";
 // Visualiser - https://apps.microsoft.com/store/detail/notifications-visualizer/9NBLGGH5XSL1?hl=en-gb&gl=gb&rtc=1
 // Documentation / Examples - https://learn.microsoft.com/en-us/windows/apps/design/shell/tiles-and-notifications/adaptive-interactive-toasts?tabs=xml
 
+const THUMBNAIL_TIMEOUT_MS = 5_000;
+const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
+const ARTWORK_HOST_SUFFIXES = [".googleusercontent.com", ".ytimg.com", ".ggpht.com"];
+
+function isArtworkUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && ARTWORK_HOST_SUFFIXES.some(suffix => url.hostname.endsWith(suffix));
+  } catch {
+    return false;
+  }
+}
+
 function getLowestResThumbnail(thumbnails: Thumbnail[]) {
   let currentWidth = 1024;
   let currentHeight = 1024;
@@ -49,9 +63,27 @@ function displayNotification(videoDetails: VideoDetails, imageData: string) {
  */
 function getUrlContents(url: string) {
   return new Promise((resolve, reject) => {
-    const request = https.get(url, res => {
+    // The address comes from the YouTube Music page, so only fetch artwork from the hosts it is served from.
+    if (!isArtworkUrl(url)) {
+      reject(new Error("Thumbnail is not hosted on a known artwork host"));
+      return;
+    }
+
+    const request = https.get(url, { timeout: THUMBNAIL_TIMEOUT_MS }, res => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error(`Thumbnail request failed with status ${res.statusCode}`));
+        return;
+      }
+
       const data: Array<Buffer> = [];
-      res.on("data", chunk => {
+      let received = 0;
+      res.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+        if (received > THUMBNAIL_MAX_BYTES) {
+          request.destroy(new Error("Thumbnail exceeds the size limit"));
+          return;
+        }
         data.push(chunk);
       });
 
@@ -63,6 +95,9 @@ function getUrlContents(url: string) {
       });
     });
 
+    request.on("timeout", () => {
+      request.destroy(new Error("Thumbnail request timed out"));
+    });
     request.on("error", function (e) {
       reject(e);
     });

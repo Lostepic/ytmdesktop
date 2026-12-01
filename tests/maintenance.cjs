@@ -111,11 +111,6 @@ function state(progress, overrides = {}) {
   assert.equal(session.listenedSeconds, 0);
   console.log("PASS: seeks, pauses, buffering, ads and repeat boundaries");
 
-  const LastFM = (await load("integrations/last-fm/index.ts")).default;
-  const lastfm = new LastFM();
-  lastfm.isEnabled = true;
-  lastfm.lastfmDetails = { sessionKey: "test", api_key: "test", secret: "test" };
-  lastfm.store = { get: () => 50 };
   const Enhancements = (await load("integrations/enhancements/index.ts")).default;
   const enhancements = new Enhancements();
   enhancements.integrationSettings = { listenBrainzEnabled: true };
@@ -123,29 +118,23 @@ function state(progress, overrides = {}) {
   enhancements.submitListen = async (_state, type) => listens.push(type);
   async function tick(progress, overrides) {
     now += 1000;
-    await lastfm.updatePlayerState(state(progress, overrides));
     await enhancements.onState(state(progress, overrides));
   }
   for (let i = 0; i < 40; i++) await tick(i);
-  assert.equal(requests.filter(r => r.method === "track.scrobble").length, 1);
   assert.equal(listens.filter(type => type === "single").length, 1);
   await tick(0);
   for (let i = 1; i < 20; i++) await tick(i);
   for (let i = 0; i < 100; i++) await tick(19, { trackState: 0 });
-  assert.equal(requests.filter(r => r.method === "track.scrobble").length, 1);
+  assert.equal(listens.filter(type => type === "single").length, 1);
   await tick(19);
   await tick(20);
-  assert.equal(requests.filter(r => r.method === "track.scrobble").length, 2);
   assert.equal(listens.filter(type => type === "single").length, 2);
   assert.equal(listens.filter(type => type === "playing_now").length, 2);
   await tick(21);
-  assert.equal(requests.filter(r => r.method === "track.scrobble").length, 2);
+  assert.equal(listens.filter(type => type === "single").length, 2);
   await tick(0, { videoDetails: { id: "other", durationSeconds: 0 } });
   assert.equal(listens.filter(type => type === "single").length, 2);
-  lastfm.playerStateFunction = () => {};
-  lastfm.disable();
-  assert.equal(lastfm.listeningSession.listenedSeconds, 0);
-  console.log("PASS: Last.fm and ListenBrainz repeat scrobbles, paused time and missing queues");
+  console.log("PASS: ListenBrainz repeat scrobbles, paused time and missing queues");
 
   const pending = [];
   const SponsorEnhancements = (await load("integrations/enhancements/index.ts", () => new Promise(resolve => pending.push(resolve)))).default;

@@ -109,6 +109,49 @@ const EventEmitter = require("node:events");
     assert.deepEqual(response.json(), playlists);
     assert.equal(ipcMain.listenerCount(playlistChannel), 0);
     console.log("PASS: companion playlist artwork, trusted reply validation and request listener cleanup");
+
+    const pause = () => new Promise(resolve => setTimeout(resolve, 150));
+    response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "attacker.example:9863" } });
+    assert.equal(response.statusCode, 403, "a rebound DNS name must not reach the API");
+    response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "127.0.0.1:9863" } });
+    assert.equal(response.statusCode, 200);
+    await pause();
+    response = await server.inject({
+      method: "POST",
+      url: "/api/v1/command",
+      headers: { authorization: tokens[1] },
+      payload: { command: "changeVideo", data: { videoId: "not a video id" } }
+    });
+    // Errors raised inside this test's VM realm are not Error instances to Fastify, so compare the code, not the status.
+    assert.equal(response.json().code, "INVALID_CHANGE_REQUEST", response.body);
+    await pause();
+    response = await server.inject({ method: "POST", url: "/api/v1/command", headers: { authorization: tokens[2] }, payload: { command: "seekTo", data: 5 } });
+    assert.equal(response.json().code, "INVALID_SEEK_POSITION", "seeking with nothing loaded is a client error, not a server fault");
+
+    await server.listen({ host: "127.0.0.1", port: 0 });
+    const WebSocket = require("ws");
+    const connect = (headers, auth) =>
+      new Promise(resolve => {
+        const socket = new WebSocket(`ws://127.0.0.1:${server.server.address().port}/socket.io/?EIO=4&transport=websocket`, { headers });
+        socket.on("error", () => {});
+        socket.on("unexpected-response", (_request, reply) => resolve(`rejected ${reply.statusCode}`));
+        socket.on("message", data => {
+          const packet = data.toString();
+          if (packet.startsWith("0{")) return socket.send(`40/api/v1/realtime,${JSON.stringify(auth)}`);
+          if (!packet.startsWith("40/api/v1/realtime") && !packet.startsWith("44/api/v1/realtime")) return;
+          socket.close();
+          resolve(packet.startsWith("40") ? "connected" : "refused");
+        });
+      });
+    assert.equal(await connect({ Origin: "https://attacker.example" }, { token: tokens[0] }), "rejected 400");
+    assert.equal(await connect({ Host: "attacker.example:9863" }, { token: tokens[0] }), "rejected 400");
+    // A token that is not a string used to throw inside the handshake and end the application.
+    assert.equal(await connect({}, { token: { length: 1 } }), "refused");
+    assert.equal(await connect({}, {}), "refused");
+    assert.equal(await connect({}, { token: tokens[0] }), "connected");
+    assert.equal(await connect({ Origin: "null" }, { token: tokens[0] }), "connected");
+    assert.equal(await connect({ Origin: "file://" }, { token: tokens[0] }), "connected");
+    console.log("PASS: companion rejects foreign hosts and website origins, malformed socket tokens and unsafe identifiers");
   } finally {
     await server.close();
   }

@@ -1,5 +1,6 @@
 // Legacy installer dependencies call glob(pattern, options, callback).
 // Keep their API while delegating matching and ignore handling to current glob.
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- rimraf calls the synchronous CommonJS API.
 const modern = require("glob-modern");
 function optionsFor(options) {
   return { windowsPathsNoEscape: process.platform === "win32", ...options };

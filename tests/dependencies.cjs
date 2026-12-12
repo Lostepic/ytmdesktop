@@ -8,6 +8,12 @@ const EventEmitter = require("node:events");
 
 (async () => {
   const root = path.resolve(__dirname, "..");
+  const legacyGlob = require(require.resolve("glob", { paths: [path.dirname(require.resolve("rimraf"))] }));
+  const globOpts = { cwd: root, ignore: ["yarn.lock"] };
+  const pattern = "{package.json,yarn.lock}";
+  assert.equal(legacyGlob.hasMagic(pattern), true);
+  assert.deepEqual(legacyGlob.sync(pattern, globOpts), ["package.json"]);
+  assert.deepEqual(await require("node:util").promisify(legacyGlob.glob)(pattern, globOpts), ["package.json"]);
   const parsed = require("typescript-eslint").parser.parseForESLint(fs.readFileSync(path.join(root, "src/shared/store/schema.ts"), "utf8"), {
     filePath: path.join(root, "src/shared/store/schema.ts"),
     project: "tsconfig.json",

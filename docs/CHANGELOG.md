@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Update Electron to 45.6.0 and refresh the Vite, Vue, and ESLint build tools.
+- Update Engine.IO, its WebSocket dependencies, minimatch, and archive packaging tools. Legacy installer callers now use current glob matching through a callback adapter.
+
 ## 3.5.5 — Security and reliability hardening
 
 - Remove Last.fm scrobbling and the Last.fm API credentials that were built into the app. Existing installs drop their stored Last.fm settings and session on first launch. ListenBrainz scrobbling is unchanged.

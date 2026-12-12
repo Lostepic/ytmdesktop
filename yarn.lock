@@ -3088,14 +3088,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"glob@file:config/glob-compat::locator=youtube-music-desktop-app%40workspace%3A.":
-  version: 1.0.0
-  resolution: "glob@file:config/glob-compat#config/glob-compat::hash=b052dd&locator=youtube-music-desktop-app%40workspace%3A."
+"glob@workspace:config/glob-compat, ytmd-packaging-glob-compat@workspace:config/glob-compat":
+  version: 0.0.0-use.local
+  resolution: "ytmd-packaging-glob-compat@workspace:config/glob-compat"
   dependencies:
     glob-modern: "npm:glob@^14.0.9"
-  checksum: 10c0/36d1c89a64212d8addb9bf712451cd77f0028f053abf836bb9374d646f86013db9286610a61cf6f553b8072b04184e6201b1eca2d9810f1846ce8ede8f6fa5f6
-  languageName: node
-  linkType: hard
+  languageName: unknown
+  linkType: soft
 
 "globals@npm:^17.14.0":
   version: 17.15.0

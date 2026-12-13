@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld("ytmd", {
     back: () => ipcRenderer.send("smallDisplay:back"),
     fullscreen: () => ipcRenderer.send("smallDisplay:fullscreen"),
     chooseDisplay: () => ipcRenderer.send("smallDisplay:chooseDisplay"),
-    watchQueue: (open: boolean) => ipcRenderer.send("smallDisplay:watchQueue", open),
+    watchQueue: (open: boolean, start?: number) => ipcRenderer.send("smallDisplay:watchQueue", open, start),
     playQueueItem: (index: number, id: string) => ipcRenderer.send("smallDisplay:playQueueItem", index, id),
     onQueue: (callback: (value: SmallDisplayQueue) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, value: SmallDisplayQueue) => callback(value);

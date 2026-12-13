@@ -55,6 +55,41 @@ function state(progress, overrides = {}) {
 }
 
 (async () => {
+  const { default: playerStore } = await load("player-state-store/index.ts");
+  const queue = { items: [{ playlistPanelVideoRenderer: { videoId: "song", selected: true } }], repeatMode: "NONE" };
+  playerStore.updateFromStore(queue, "LIKE", 20, false, false);
+  const initialQueue = playerStore.getQueue();
+  assert.equal(initialQueue.selectedItemIndex, 0);
+  playerStore.updateFromStore(undefined, "LIKE", 45, true, true);
+  assert.equal(playerStore.getQueue(), initialQueue, "Volume/mute/ad updates must reuse the mapped playlist");
+  assert.equal(playerStore.getState().volume, 45);
+  assert.equal(playerStore.getState().muted, true);
+  assert.equal(playerStore.getState().adPlaying, true);
+  playerStore.updateFromStore({ ...queue, items: [] }, "LIKE", 45, false, false);
+  assert.notEqual(playerStore.getQueue(), initialQueue);
+  assert.equal(playerStore.getQueue().items.length, 0);
+  playerStore.updateFromStore(null, "LIKE", 45, false, false);
+  assert.equal(playerStore.getQueue(), null);
+  console.log("PASS: unchanged player queues retain identity; replacements and clears still propagate");
+
+  const { smallDisplayQueue } = await load("small-display.ts");
+  const tracks = Array.from({ length: 137 }, (_, index) => ({ videoId: "song-" + index }));
+  const longQueue = { queue: { items: tracks.slice(0, 97), automixItems: tracks.slice(97), selectedItemIndex: 85 } };
+  const middle = smallDisplayQueue(longQueue);
+  assert.equal(middle.start, 60);
+  assert.equal(middle.items.length, 60);
+  assert.equal(middle.items.find(item => item.current).id, "song-85");
+  assert.equal(middle.items.at(-1).id, "song-119");
+  assert.equal(middle.hasMore, true);
+  assert.equal(smallDisplayQueue(longQueue, 0).items[0].index, 0);
+  const end = smallDisplayQueue(longQueue, 120);
+  assert.equal(end.items.length, 17);
+  assert.equal(end.items[0].id, "song-120");
+  assert.equal(end.hasMore, false);
+  assert.equal(smallDisplayQueue(longQueue, 600).start, 120);
+  assert.equal(smallDisplayQueue({ queue: null }, 60).start, 0);
+  console.log("PASS: bounded queue paging across playlist and automix, including shortened queues");
+
   const { visibleWindowBounds, settingsWindowPlacement, isCloseWindowShortcut } = await load("window-behavior.ts");
   const primary = { x: 0, y: 0, width: 1366, height: 768 };
   const left = { x: -1920, y: 0, width: 1920, height: 1080 };

@@ -51,7 +51,7 @@ export const APIV1CommandRequestBody = Type.Union([
   }),
   Type.Object({
     command: Type.Literal("playQueueIndex"),
-    data: Type.Number({
+    data: Type.Integer({
       minimum: 0
     })
   }),

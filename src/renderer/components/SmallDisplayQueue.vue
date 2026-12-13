@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
-import type { SmallDisplayQueue } from "~shared/small-display";
+import { QUEUE_PAGE_SIZE, type SmallDisplayQueue } from "~shared/small-display";
 import { installDragScroll } from "../drag-scroll";
 
 const props = defineProps<{ queue: SmallDisplayQueue; title: string; playing: boolean; disabled: boolean }>();
-const emit = defineEmits<{ back: []; browse: []; play: [index: number, id: string]; toggle: [] }>();
+const emit = defineEmits<{ back: []; browse: []; play: [index: number, id: string]; toggle: []; page: [start: number] }>();
 const list = ref<HTMLElement>(null);
 const atStart = ref(true);
 const atEnd = ref(true);
@@ -22,11 +22,13 @@ function page(direction: number) {
 }
 watch(
   () => props.queue,
-  async () => {
+  async (queue, previous) => {
     await nextTick();
     if (!positioned && props.queue.items.length) {
       positioned = true;
       list.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "start" });
+    } else if (list.value && previous && previous.start !== queue.start) {
+      list.value.scrollTop = previous.start < queue.start ? 0 : list.value.scrollHeight;
     }
     updateScroll();
   },
@@ -52,7 +54,8 @@ onBeforeUnmount(() => {
     </header>
     <div class="queue-content">
       <div ref="list" class="queue-scroll" aria-label="Track list" tabindex="0" @scroll.passive="updateScroll">
-        <p v-if="!queue.items.length" class="empty">No tracks queued. Browse music to start playing.</p>
+        <button v-if="queue.start > 0" class="queue-page" @click="emit('page', queue.start - QUEUE_PAGE_SIZE)">Earlier tracks</button>
+        <p v-if="!queue.items.length && !queue.start && !queue.hasMore" class="empty">No tracks queued. Browse music to start playing.</p>
         <button
           v-for="item in queue.items"
           :key="`${item.index}:${item.id}`"
@@ -75,7 +78,7 @@ onBeforeUnmount(() => {
           >
           <span v-if="item.current" class="current">Current</span><span v-else class="duration">{{ item.duration }}</span>
         </button>
-        <p v-if="queue.hasMore" class="empty">For the rest of the queue, open Browse.</p>
+        <button v-if="queue.hasMore" class="queue-page" @click="emit('page', queue.start + QUEUE_PAGE_SIZE)">More tracks</button>
       </div>
       <div v-if="queue.items.length" class="page-buttons" aria-label="Queue scrolling">
         <button aria-label="Scroll queue up" :disabled="atStart" @click="page(-1)">
@@ -147,6 +150,10 @@ button:disabled {
   touch-action: pan-y;
   padding: 2px 5px 2px 2px;
   user-select: none;
+}
+.queue-page {
+  width: 100%;
+  margin-bottom: 4px;
 }
 .track {
   display: flex;

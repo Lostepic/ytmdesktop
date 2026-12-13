@@ -102,139 +102,142 @@ const authorizationWindows: BrowserWindow[] = [];
 const isYouTubeIdentifier = (value?: string) => value == null || /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 
 const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> = async (fastify, options) => {
-  const sendCommand = (commandRequest: APIV1CommandRequestBodyType) => {
+  const requirePlayer = () => {
     const ytmView = options.getYtmView();
-    if (ytmView) {
-      switch (commandRequest.command) {
-        case "playPause": {
-          ytmView.webContents.send("remoteControl:execute", "playPause");
-          break;
+    if (!ytmView || ytmView.webContents.isDestroyed() || ytmView.webContents.isCrashed()) throw new YouTubeMusicUnavailableError();
+    return ytmView;
+  };
+  const sendCommand = (commandRequest: APIV1CommandRequestBodyType) => {
+    const ytmView = requirePlayer();
+    switch (commandRequest.command) {
+      case "playPause": {
+        ytmView.webContents.send("remoteControl:execute", "playPause");
+        break;
+      }
+
+      case "play": {
+        ytmView.webContents.send("remoteControl:execute", "play");
+        break;
+      }
+
+      case "pause": {
+        ytmView.webContents.send("remoteControl:execute", "pause");
+        break;
+      }
+
+      case "volumeUp": {
+        ytmView.webContents.send("remoteControl:execute", "volumeUp");
+        break;
+      }
+
+      case "volumeDown": {
+        ytmView.webContents.send("remoteControl:execute", "volumeDown");
+        break;
+      }
+
+      case "setVolume": {
+        const volume = commandRequest.data;
+        // Check if Volume is a number and between 0 and 100
+        if (isNaN(volume) || volume < 0 || volume > 100) {
+          throw new InvalidVolumeError(volume);
         }
 
-        case "play": {
-          ytmView.webContents.send("remoteControl:execute", "play");
-          break;
-        }
+        ytmView.webContents.send("remoteControl:execute", "setVolume", volume);
+        break;
+      }
 
-        case "pause": {
-          ytmView.webContents.send("remoteControl:execute", "pause");
-          break;
-        }
+      case "mute": {
+        ytmView.webContents.send("remoteControl:execute", "mute");
+        break;
+      }
 
-        case "volumeUp": {
-          ytmView.webContents.send("remoteControl:execute", "volumeUp");
-          break;
-        }
+      case "unmute": {
+        ytmView.webContents.send("remoteControl:execute", "unmute");
+        break;
+      }
 
-        case "volumeDown": {
-          ytmView.webContents.send("remoteControl:execute", "volumeDown");
-          break;
+      case "seekTo": {
+        const position = commandRequest.data;
+        const durationSeconds = playerStateStore.getState().videoDetails?.durationSeconds;
+        if (isNaN(position) || position < 0 || !Number.isFinite(durationSeconds) || position > durationSeconds) {
+          throw new InvalidPositionError(position);
         }
+        ytmView.webContents.send("remoteControl:execute", "seekTo", position);
+        break;
+      }
 
-        case "setVolume": {
-          const volume = commandRequest.data;
-          // Check if Volume is a number and between 0 and 100
-          if (isNaN(volume) || volume < 0 || volume > 100) {
-            throw new InvalidVolumeError(volume);
+      case "changeVideo": {
+        const videoId = commandRequest.data.videoId;
+        const playlistId = commandRequest.data.playlistId;
+        if ((videoId == null && playlistId == null) || !isYouTubeIdentifier(videoId) || !isYouTubeIdentifier(playlistId)) {
+          throw new InvalidChangeVideoRequestError();
+        }
+        ytmView.webContents.send("remoteControl:execute", "navigate", {
+          watchEndpoint: {
+            videoId: videoId,
+            playlistId: playlistId
           }
+        });
+        break;
+      }
 
-          ytmView.webContents.send("remoteControl:execute", "setVolume", volume);
-          break;
-        }
+      case "next": {
+        ytmView.webContents.send("remoteControl:execute", "next");
+        break;
+      }
 
-        case "mute": {
-          ytmView.webContents.send("remoteControl:execute", "mute");
-          break;
-        }
+      case "previous": {
+        ytmView.webContents.send("remoteControl:execute", "previous");
+        break;
+      }
 
-        case "unmute": {
-          ytmView.webContents.send("remoteControl:execute", "unmute");
-          break;
-        }
-
-        case "seekTo": {
-          const position = commandRequest.data;
-          const durationSeconds = playerStateStore.getState().videoDetails?.durationSeconds;
-          if (isNaN(position) || position < 0 || !Number.isFinite(durationSeconds) || position > durationSeconds) {
-            throw new InvalidPositionError(position);
+      case "repeatMode": {
+        const repeatMode = commandRequest.data;
+        switch (repeatMode) {
+          case RepeatMode.None: {
+            ytmView.webContents.send("remoteControl:execute", "repeatMode", "NONE");
+            break;
           }
-          ytmView.webContents.send("remoteControl:execute", "seekTo", position);
-          break;
-        }
-
-        case "changeVideo": {
-          const videoId = commandRequest.data.videoId;
-          const playlistId = commandRequest.data.playlistId;
-          if ((videoId == null && playlistId == null) || !isYouTubeIdentifier(videoId) || !isYouTubeIdentifier(playlistId)) {
-            throw new InvalidChangeVideoRequestError();
+          case RepeatMode.All: {
+            ytmView.webContents.send("remoteControl:execute", "repeatMode", "ALL");
+            break;
           }
-          ytmView.webContents.send("remoteControl:execute", "navigate", {
-            watchEndpoint: {
-              videoId: videoId,
-              playlistId: playlistId
-            }
-          });
-          break;
-        }
-
-        case "next": {
-          ytmView.webContents.send("remoteControl:execute", "next");
-          break;
-        }
-
-        case "previous": {
-          ytmView.webContents.send("remoteControl:execute", "previous");
-          break;
-        }
-
-        case "repeatMode": {
-          const repeatMode = commandRequest.data;
-          switch (repeatMode) {
-            case RepeatMode.None: {
-              ytmView.webContents.send("remoteControl:execute", "repeatMode", "NONE");
-              break;
-            }
-            case RepeatMode.All: {
-              ytmView.webContents.send("remoteControl:execute", "repeatMode", "ALL");
-              break;
-            }
-            case RepeatMode.One: {
-              ytmView.webContents.send("remoteControl:execute", "repeatMode", "ONE");
-              break;
-            }
-            default: {
-              throw new InvalidRepeatModeError(repeatMode);
-            }
+          case RepeatMode.One: {
+            ytmView.webContents.send("remoteControl:execute", "repeatMode", "ONE");
+            break;
           }
-          break;
-        }
-
-        case "shuffle": {
-          ytmView.webContents.send("remoteControl:execute", "shuffle");
-          break;
-        }
-
-        case "playQueueIndex": {
-          const index = commandRequest.data;
-          const state = playerStateStore.getState();
-
-          if (isNaN(index) || !state.queue || index > state.queue.items.length + state.queue.automixItems.length - 1) {
-            throw new InvalidQueueIndexError(index);
+          default: {
+            throw new InvalidRepeatModeError(repeatMode);
           }
+        }
+        break;
+      }
 
-          ytmView.webContents.send("remoteControl:execute", "playQueueIndex", index);
-          break;
+      case "shuffle": {
+        ytmView.webContents.send("remoteControl:execute", "shuffle");
+        break;
+      }
+
+      case "playQueueIndex": {
+        const index = commandRequest.data;
+        const state = playerStateStore.getState();
+
+        if (isNaN(index) || !state.queue || index > state.queue.items.length + state.queue.automixItems.length - 1) {
+          throw new InvalidQueueIndexError(index);
         }
 
-        case "toggleLike": {
-          ytmView.webContents.send("remoteControl:execute", "toggleLike");
-          break;
-        }
+        ytmView.webContents.send("remoteControl:execute", "playQueueIndex", index);
+        break;
+      }
 
-        case "toggleDislike": {
-          ytmView.webContents.send("remoteControl:execute", "toggleDislike");
-          break;
-        }
+      case "toggleLike": {
+        ytmView.webContents.send("remoteControl:execute", "toggleLike");
+        break;
+      }
+
+      case "toggleDislike": {
+        ytmView.webContents.send("remoteControl:execute", "toggleDislike");
+        break;
       }
     }
   };
@@ -445,37 +448,41 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       }
     },
     async (request, response) => {
-      const ytmView = options.getYtmView();
-      if (ytmView) {
-        const requestId = crypto.randomUUID();
+      const ytmView = requirePlayer();
+      const requestId = crypto.randomUUID();
 
-        const channel = `ytmView:getPlaylists:response:${requestId}`;
-        const playlists = await new Promise<Playlist[]>((resolve, reject) => {
-          const cleanup = () => {
-            clearTimeout(timeout);
-            ipcMain.removeListener(channel, listener);
-          };
-          const listener = (event: Electron.IpcMainEvent, playlists: Playlist[]) => {
-            if (event.sender !== ytmView.webContents) return;
-            cleanup();
-            resolve(playlists);
-          };
-          const timeout = setTimeout(() => {
-            cleanup();
-            reject(new YouTubeMusicTimeOutError());
-          }, 30_000);
-          ipcMain.on(channel, listener);
-          try {
-            ytmView.webContents.send("ytmView:getPlaylists", requestId);
-          } catch (error) {
-            cleanup();
-            reject(error);
-          }
-        });
-        response.send(playlists);
-      } else {
-        throw new YouTubeMusicUnavailableError();
-      }
+      const channel = `ytmView:getPlaylists:response:${requestId}`;
+      const playlists = await new Promise<Playlist[]>((resolve, reject) => {
+        const cleanup = () => {
+          clearTimeout(timeout);
+          ipcMain.removeListener(channel, listener);
+          ytmView.webContents.removeListener("destroyed", unavailable);
+          ytmView.webContents.removeListener("render-process-gone", unavailable);
+        };
+        const unavailable = () => {
+          cleanup();
+          reject(new YouTubeMusicUnavailableError());
+        };
+        const listener = (event: Electron.IpcMainEvent, playlists: Playlist[]) => {
+          if (event.sender !== ytmView.webContents) return;
+          cleanup();
+          resolve(playlists);
+        };
+        const timeout = setTimeout(() => {
+          cleanup();
+          reject(new YouTubeMusicTimeOutError());
+        }, 30_000);
+        ipcMain.on(channel, listener);
+        ytmView.webContents.once("destroyed", unavailable);
+        ytmView.webContents.once("render-process-gone", unavailable);
+        try {
+          ytmView.webContents.send("ytmView:getPlaylists", requestId);
+        } catch (error) {
+          cleanup();
+          reject(error);
+        }
+      });
+      response.send(playlists);
     }
   );
 

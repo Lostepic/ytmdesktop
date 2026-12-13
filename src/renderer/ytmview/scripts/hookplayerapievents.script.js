@@ -11,17 +11,17 @@
     const videoId = window.__YTMD_PLAYER__.getPlayerApi().getPlayerResponse()?.videoDetails?.videoId;
     const likeButtonData = window.__YTMD_PLAYER__.getController(document.querySelector("ytmusic-player-bar ytmusic-like-button-renderer"))?.data;
     const defaultLikeStatus = likeButtonData?.likeStatus ?? "UNKNOWN";
-    const storeLikeStatus = state.likeStatus.videos[videoId];
-
-    const likeStatus = storeLikeStatus ? state.likeStatus.videos[videoId] : defaultLikeStatus;
-    const volume = state.player.volume;
+    const likeStatus = state.likeStatus?.videos?.[videoId] ?? defaultLikeStatus;
+    const volume = state.player?.volume;
+    // Don't mark the first queue as delivered while the player is still initializing.
+    if (!Number.isFinite(volume) || volume < 0 || volume > 100) return;
     const adPlaying = state.player.adPlaying;
     const muted = state.player.muted;
 
-    const snapshot = { queue: state.queue, likeStatus, volume, adPlaying, muted };
+    const snapshot = { queue: state.queue ?? null, likeStatus, volume, adPlaying, muted };
+    const queueChanged = !lastStoreSnapshot || lastStoreSnapshot.queue !== snapshot.queue;
     if (
-      lastStoreSnapshot &&
-      lastStoreSnapshot.queue === snapshot.queue &&
+      !queueChanged &&
       lastStoreSnapshot.likeStatus === snapshot.likeStatus &&
       lastStoreSnapshot.volume === snapshot.volume &&
       lastStoreSnapshot.adPlaying === snapshot.adPlaying &&
@@ -29,9 +29,10 @@
     ) {
       return;
     }
+    // Avoid copying the entire playlist through the context bridge and IPC on
+    // volume, mute, ad or like changes. null explicitly clears the previous queue.
+    window.ytmd.sendStoreUpdate(queueChanged ? snapshot.queue : undefined, likeStatus, volume, muted, adPlaying);
     lastStoreSnapshot = snapshot;
-
-    window.ytmd.sendStoreUpdate(state.queue, likeStatus, volume, muted, adPlaying);
   }
 
   function scheduleStoreState() {
@@ -96,6 +97,7 @@
   ytmStore.subscribe(() => {
     scheduleStoreState();
   });
+  scheduleStoreState();
   window.addEventListener("yt-action", e => {
     if (e.detail.actionName === "yt-service-request") {
       if (e.detail.args[1].createPlaylistServiceEndpoint) {

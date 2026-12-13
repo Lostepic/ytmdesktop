@@ -40,7 +40,7 @@ declare global {
         back(): void;
         fullscreen(): void;
         chooseDisplay(): void;
-        watchQueue(open: boolean): void;
+        watchQueue(open: boolean, start?: number): void;
         playQueueItem(index: number, id: string): void;
         onQueue(callback: (value: SmallDisplayQueue) => void): () => void;
         command(command: SmallDisplayCommand, value?: number | string): void;

@@ -1,13 +1,14 @@
 import type { PlayerState } from "./player-state-store";
-import { EMPTY_SMALL_DISPLAY_PLAYER, SmallDisplayPlayer, SmallDisplayQueue } from "../shared/small-display";
+import { EMPTY_SMALL_DISPLAY_PLAYER, QUEUE_PAGE_SIZE, SmallDisplayPlayer, SmallDisplayQueue } from "../shared/small-display";
 
-export function smallDisplayQueue(state: PlayerState): SmallDisplayQueue {
+export function smallDisplayQueue(state: PlayerState, requestedIndex?: number): SmallDisplayQueue {
   const queue = state.queue;
-  if (!queue) return { items: [], hasMore: false };
+  if (!queue) return { items: [], start: 0, hasMore: false };
   const size = queue.items.length + queue.automixItems.length;
   const current = queue.selectedItemIndex;
-  const start = Math.max(0, current - 4);
-  const limit = Math.min(size, start + 60);
+  const anchor = Math.max(0, Math.min(requestedIndex ?? current, size - 1));
+  const start = Math.floor(anchor / QUEUE_PAGE_SIZE) * QUEUE_PAGE_SIZE;
+  const limit = Math.min(size, start + QUEUE_PAGE_SIZE);
   const items: SmallDisplayQueue["items"] = [];
   for (let index = start; index < limit; index++) {
     const item = index < queue.items.length ? queue.items[index] : queue.automixItems[index - queue.items.length];
@@ -23,7 +24,7 @@ export function smallDisplayQueue(state: PlayerState): SmallDisplayQueue {
       current: index === current
     });
   }
-  return { items, hasMore: limit < size };
+  return { items, start, hasMore: limit < size };
 }
 
 export function smallDisplaySnapshot(state: PlayerState): SmallDisplayPlayer {

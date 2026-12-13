@@ -374,30 +374,29 @@ class PlayerStateStore {
   }
 
   public updateFromStore(
-    queueState: YTMPlayerQueue | null,
+    queueState: YTMPlayerQueue | null | undefined,
     likeStatus: YTMLikeStatus | null,
     volume: number | null,
     muted: boolean | null,
     adPlaying: boolean | null
   ) {
-    const queueItems = queueState?.items?.map(mapYTMQueueItems) ?? [];
-    const automixItems = queueState?.automixItems?.map(mapYTMQueueItems) ?? [];
-    this.queue = queueState
-      ? {
-          // automixItems comes from an autoplay queue that isn't pushed yet to the main queue. A radio will never have automixItems (weird YTM distinction from autoplay vs radio)
-          automixItems: automixItems,
-          autoplay: queueState.autoplay,
-          isGenerating: queueState.isGenerating,
-          // Observed state seems to be a radio having infinite true while an autoplay queue has infinite false
-          isInfinite: queueState.isInfinite,
-          items: queueItems,
-          repeatMode: transformRepeatMode(queueState.repeatMode),
-          // YTM has a native selectedItemIndex property but that isn't updated correctly so we calculate it ourselves
-          selectedItemIndex: queueItems.findIndex(item => {
-            return item?.selected === true;
-          })
-        }
-      : null;
+    // undefined means unchanged. Preserve identity so queue subscribers can skip their own work.
+    if (queueState === null) {
+      this.queue = null;
+    } else if (queueState !== undefined) {
+      const items = queueState.items?.map(mapYTMQueueItems) ?? [];
+      this.queue = {
+        // Autoplay suggestions are separate until added to the main queue.
+        automixItems: queueState.automixItems?.map(mapYTMQueueItems) ?? [],
+        autoplay: queueState.autoplay,
+        isGenerating: queueState.isGenerating,
+        isInfinite: queueState.isInfinite,
+        items,
+        repeatMode: transformRepeatMode(queueState.repeatMode),
+        // YouTube Music's own selectedItemIndex can be stale.
+        selectedItemIndex: items.findIndex(item => item?.selected === true)
+      };
+    }
     if (this.videoDetails) {
       this.videoDetails.likeStatus = transformLikeStatus(likeStatus);
     }

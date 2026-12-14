@@ -4,9 +4,11 @@
 
 Get the app from [GitHub Releases](https://github.com/Lostepic/ytmdesktop/releases/latest). Downloads are release assets, not GitHub Packages.
 
-- **Windows:** Run the x64 Setup executable. The installer is unsigned, so Windows may show an unknown-publisher warning. Installed copies update from this repository. The `RELEASES` and `.nupkg` files are for the Windows updater, not manual installation.
+- **Windows:** The x64 Setup executable is unsigned. An unknown-publisher notice is different from an antivirus detection. If security software flags the download, don't run it. See [issue #100](https://github.com/Lostepic/ytmdesktop/issues/100) for the Windows installer report. Installed copies check this repository for updates. The `RELEASES` and `.nupkg` files are for the Windows updater, not manual installation.
 - **macOS:** Choose `arm64` for Apple Silicon or `x64` for an Intel Mac. Extract the ZIP and move the app to Applications. The archives are ad-hoc signed, not Apple-notarized.
 - **Linux:** Install the `.deb` or `.rpm` with your package manager. Download newer packages from GitHub Releases.
+
+In 3.5.7, **Settings → About** shows the current update status. On an installed Windows copy, select **Check for updates**. You can close Settings while an update downloads and return to **Restart to update** when it's ready. If an update fails, choose **Try again** or **View latest release**. On macOS, Linux and unpacked previews, **View latest release** opens the manual download page.
 
 ### Verify a download
 
@@ -30,7 +32,11 @@ With spacedesk already connected on Windows, turn on **Small Display mode** usin
 
 Choose your source streaming quality in YouTube Music. The optional ten-band EQ under **Settings → Playback** changes tone, not bitrate or source detail.
 
-Enable the local companion server under **Settings → Integrations** to use a compatible Stream Deck connector. Enable pairing, select **Authorize** in the connector, and approve its request in the app. The pairing window expires automatically. The default local endpoint is `127.0.0.1:9863`.
+Enable the local companion server under **Settings → Integrations** to use a compatible Stream Deck connector. Open pairing, select **Authorize** in your connector and approve the matching code in YTM Desktop. Pairing closes after approval or five minutes. Closing it cancels outstanding requests. Leave browser communication off for native connectors. The local endpoint is `127.0.0.1:9863`.
+
+In **Authorized companions**, removing a device revokes only its current pairing. If secure storage is temporarily unavailable, try again when it recovers. You don't need to reset your profile.
+
+For **ListenBrainz**, enter a user token and select **Save**. The field clears after saving. Settings shows whether a token is saved without displaying it again. Use **Remove** to forget it.
 
 Now-playing export supplies local text and JSON files for OBS or other tools. SponsorBlock, Discord Rich Presence, and scrobbling are optional integrations. Performance telemetry is off by default and stays local when enabled.
 

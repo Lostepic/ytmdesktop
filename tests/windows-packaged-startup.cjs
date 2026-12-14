@@ -30,8 +30,15 @@ function finish(ok, message) {
   clearTimeout(deadline);
   clearTimeout(settleTimer);
   if (child.exitCode === null) child.kill();
-  if (ok) console.log(`PASS: ${message}`);
-  else {
+  if (ok) {
+    console.log(`PASS: ${message}`);
+    child.once("close", () => {
+      // Only this probe's own new profile. Windows may hold locks until child renderers exit.
+      fs.rm(profile, { recursive: true, maxRetries: 5, retryDelay: 200 }, error => {
+        if (error) console.warn("Could not clean up test profile:", error.message);
+      });
+    });
+  } else {
     console.error(`FAIL: ${message}`);
     if (diagnostic.length) console.error(diagnostic.join("\n"));
     console.error(`Diagnostic profile: ${profile}`);

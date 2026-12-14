@@ -1,5 +1,8 @@
 import { WebContentsView } from "electron";
 import fs from "fs";
+import path from "node:path";
+import { readLocalText } from "../../local-text";
+import { isMusicPage } from "../../music-access";
 import Conf from "conf";
 import log from "electron-log";
 
@@ -95,23 +98,22 @@ export default class CustomCSS implements IIntegration {
 
   private async injectCSS(): Promise<void> {
     const view = this.usableView();
-    if (!view) return;
+    if (!view || !isMusicPage(view.webContents.getURL())) return;
     this.hasInjectedOnce = true;
 
     const cssPath: string | null = this.store.get("appearance.customCSSPath");
-    if (!cssPath) {
+    if (typeof cssPath !== "string" || !path.isAbsolute(cssPath) || path.extname(cssPath).toLowerCase() !== ".css" || /^[\\/]{2}/.test(cssPath)) {
       this.closeWatcher();
       return;
     }
 
-    let content: string;
-    try {
-      content = await fs.promises.readFile(cssPath, "utf8");
-    } catch {
+    const content = await readLocalText(cssPath, 2 * 1024 * 1024);
+    if (content === null) {
       this.closeWatcher();
       return;
     }
 
+    if (!this.isEnabled || this.usableView() !== view || !isMusicPage(view.webContents.getURL())) return;
     const key = await view.webContents.insertCSS(content);
     if (view !== this.ytmView) return;
     this.customCSSKey = key;

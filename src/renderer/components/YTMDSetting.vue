@@ -88,7 +88,15 @@ function select(optionKey: string) {
     />
     <div v-if="type == 'range'" class="range-selector">
       <span class="range-value">{{ value }}</span>
-      <input v-model="value" :disabled="disabled" :type="props.type" :max="props.max" :min="props.min" :step="props.step" @change="$emit('change', $event)" />
+      <input
+        v-model.number="value"
+        :disabled="disabled"
+        :type="props.type"
+        :max="props.max"
+        :min="props.min"
+        :step="props.step"
+        @change="$emit('change', $event)"
+      />
     </div>
     <div v-if="type == 'file'" class="file-picker">
       <input ref="fileInput" :disabled="disabled" type="file" accept=".css" :data-setting="bindSetting" @change="$emit('file-change', $event)" />

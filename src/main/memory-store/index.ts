@@ -1,4 +1,16 @@
 import EventEmitter from "events";
+import type { MemoryStoreSchema } from "../../shared/store/schema";
+
+// Pairing is an in-memory permission. Saving unrelated preferences must never
+// extend it, and explicitly closing then reopening starts a fresh window.
+export function expirePairing(store: MemoryStore<MemoryStoreSchema>): void {
+  let deadline: NodeJS.Timeout | null = null;
+  store.onStateChanged((current, previous) => {
+    if (current.companionServerAuthWindowEnabled === previous.companionServerAuthWindowEnabled) return;
+    if (deadline) clearTimeout(deadline);
+    deadline = current.companionServerAuthWindowEnabled ? setTimeout(() => store.set("companionServerAuthWindowEnabled", false), 5 * 60_000) : null;
+  });
+}
 
 export default class MemoryStore<T extends Record<string, unknown>> {
   private state: Record<string, unknown>;
@@ -13,6 +25,10 @@ export default class MemoryStore<T extends Record<string, unknown>> {
 
   public get(key: string): unknown {
     return this.state[key as string];
+  }
+
+  public snapshot() {
+    return { ...this.state };
   }
 
   public set(key: string, value: unknown) {

@@ -76,19 +76,15 @@ jobs:
       - name: Build Windows and Linux installers
         if: runner.os != 'macOS'
         run: yarn make --arch ${{ matrix.arch }}
+      - name: Check Windows installer contents and signing status
+        if: runner.os == 'Windows'
+        run: yarn test:windows-installer
       - name: Verify packaged Windows startup
         if: runner.os == 'Windows'
         run: yarn test:windows-startup
-      - name: Package macOS application
+      - name: Build, verify, and archive macOS application
         if: runner.os == 'macOS'
-        run: yarn package --arch ${{ matrix.arch }}
-      - name: Re-sign and verify macOS bundle
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          app="out/YTM Desktop-darwin-${{ matrix.arch }}/YTM Desktop.app"
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
+        run: bash config/package-macos.sh "${{ matrix.arch }}"
       - name: Prepare Electron for built-bundle tests
         shell: bash
         run: |
@@ -108,5 +104,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.artifact }}
-          path: out/**
+          path: out/make/**/*
+          if-no-files-found: error
           retention-days: 7

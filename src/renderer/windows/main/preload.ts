@@ -55,9 +55,7 @@ contextBridge.exposeInMainWorld("ytmd", {
   ytmViewRecreate: () => ipcRenderer.send("ytmView:recreate"),
   openCurrentSongInBrowser: () => ipcRenderer.send("ytmView:openCurrentSongInBrowser"),
   memoryStore: {
-    set: (key: string, value: unknown) => memoryStore.set(key, value),
-    get: async (key: keyof MemoryStoreSchema) => await memoryStore.get(key),
-    onStateChanged: (callback: (newState: MemoryStoreSchema, oldState: MemoryStoreSchema) => void) => memoryStore.onStateChanged(callback)
+    onStateChanged: memoryStore.onStateChanged.bind(memoryStore)
   },
   restartApplicationForUpdate: () => ipcRenderer.send("app:restartApplicationForUpdate")
 });

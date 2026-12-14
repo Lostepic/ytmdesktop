@@ -9,15 +9,10 @@ export default class MemoryStore<TSchema> {
     return ipcRenderer.send("memoryStore:set", key, value);
   }
 
-  public async get(key: keyof TSchema) {
-    return await ipcRenderer.invoke("memoryStore:get", key);
-  }
-
-  public onStateChanged(callback: (newState: TSchema, oldState: TSchema) => void) {
-    const listener = (_event: Electron.IpcRendererEvent, newState: TSchema, oldState: TSchema) => {
-      callback(newState, oldState);
-    };
+  public onStateChanged(callback: (state: TSchema) => void) {
+    const listener = (_event: Electron.IpcRendererEvent, state: TSchema) => callback(state);
     ipcRenderer.on("memoryStore:stateChanged", listener);
+    ipcRenderer.send("memoryStore:subscribe");
     return () => ipcRenderer.removeListener("memoryStore:stateChanged", listener);
   }
 }

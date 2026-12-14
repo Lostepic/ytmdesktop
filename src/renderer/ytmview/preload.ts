@@ -1,7 +1,7 @@
 // IMPORTANT NOTES ABOUT THIS FILE
 //
-// This file contains all logic related to interacting with YTM itself and works under the assumption of a trusted environment and data.
-// Anything passed to this file does not necessarily need to be or will be validated.
+// This preload also runs during sign-in. Only the top-level HTTPS music page gets
+// the player bridge and hooks. Treat observations from the page as untrusted.
 //
 // If adding new things to this file ensure best security practices are followed.
 // - executeJavaScript is used to enter the main world when you need to interact with YTM APIs or anything from YTM that would otherwise need the prototypes or events from YTM.
@@ -22,18 +22,67 @@ import { suppressRestoredPlaybackCoachmark } from "./playback-coachmark";
 import { EqualizerController } from "./equalizer";
 import { installDragScroll } from "../drag-scroll";
 
-const store = new Store<StoreSchema>();
+const topLevelHttps = window === window.top && location.protocol === "https:";
+const musicPage = topLevelHttps && location.host === "music.youtube.com";
+const isIdentifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const likeState = (value: unknown) => (value === "LIKE" || value === "DISLIKE" || value === "INDIFFERENT" ? value : "UNKNOWN");
 
-contextBridge.exposeInMainWorld("ytmd", {
-  sendVideoProgress: (volume: number) => ipcRenderer.send("ytmView:videoProgressChanged", volume),
-  sendVideoState: (state: number) => ipcRenderer.send("ytmView:videoStateChanged", state),
-  sendVideoData: (videoDetails: unknown, playlistId: string, album: { id: string; text: string }, likeStatus: unknown, hasFullMetadata: boolean) =>
-    ipcRenderer.send("ytmView:videoDataChanged", videoDetails, playlistId, album, likeStatus, hasFullMetadata),
-  sendStoreUpdate: (queueState: unknown, likeStatus: string, volume: number, muted: boolean, adPlaying: boolean) =>
-    ipcRenderer.send("ytmView:storeStateChanged", queueState, likeStatus, volume, muted, adPlaying),
-  sendCreatePlaylistObservation: (playlist: unknown) => ipcRenderer.send("ytmView:createPlaylistObserved", playlist),
-  sendDeletePlaylistObservation: (playlistId: string) => ipcRenderer.send("ytmView:deletePlaylistObserved", playlistId)
-});
+if (musicPage) {
+  contextBridge.exposeInMainWorld("ytmd", {
+    sendVideoProgress: (progress: number) => {
+      if (Number.isFinite(progress) && progress >= 0) ipcRenderer.send("ytmView:videoProgressChanged", progress);
+    },
+    sendVideoState: (state: number) => {
+      if ([-1, 0, 1, 2, 3, 5].includes(state)) ipcRenderer.send("ytmView:videoStateChanged", state);
+    },
+    sendVideoData: (video: unknown, playlistId: unknown, album: unknown, like: unknown, full: unknown) => {
+      if (!isRecord(video) || !isIdentifier(video.videoId)) return;
+      const thumbnails = isRecord(video.thumbnail) ? video.thumbnail.thumbnails : undefined;
+      const duration = typeof video.lengthSeconds === "string" ? Number(video.lengthSeconds) : video.lengthSeconds;
+      const details = {
+        videoId: video.videoId,
+        title: typeof video.title === "string" ? video.title : "",
+        author: typeof video.author === "string" ? video.author : "",
+        channelId: typeof video.channelId === "string" ? video.channelId : "",
+        lengthSeconds: typeof duration === "number" && Number.isSafeInteger(duration) && duration >= 0 ? String(duration) : "0",
+        musicVideoType: typeof video.musicVideoType === "string" ? video.musicVideoType : "",
+        isLive: video.isLive === true,
+        thumbnail: { thumbnails: safeThumbnails(thumbnails) }
+      };
+      const safeAlbum = isRecord(album) && isIdentifier(album.id) && typeof album.text === "string" ? { id: album.id, text: album.text } : null;
+      ipcRenderer.send("ytmView:videoDataChanged", details, isIdentifier(playlistId) ? playlistId : null, safeAlbum, likeState(like), full === true);
+    },
+    sendStoreUpdate: (queue: unknown, like: unknown, volume: number, muted: boolean, adPlaying: boolean) => {
+      if (!Number.isFinite(volume) || volume < 0 || volume > 100) return;
+      if (
+        queue != null &&
+        (!isRecord(queue) || (queue.items != null && !Array.isArray(queue.items)) || (queue.automixItems != null && !Array.isArray(queue.automixItems)))
+      )
+        return;
+      ipcRenderer.send("ytmView:storeStateChanged", queue, likeState(like), volume, muted === true, adPlaying === true);
+    },
+    sendCreatePlaylistObservation: (playlist: unknown) => {
+      if (isRecord(playlist) && isIdentifier(playlist.id) && typeof playlist.title === "string") {
+        ipcRenderer.send("ytmView:createPlaylistObserved", { id: playlist.id, title: playlist.title });
+      }
+    },
+    sendDeletePlaylistObservation: (playlistId: unknown) => {
+      if (isIdentifier(playlistId)) ipcRenderer.send("ytmView:deletePlaylistObserved", playlistId);
+    }
+  });
+}
+
+function safeThumbnails(images: unknown) {
+  if (!Array.isArray(images)) return [];
+  return images
+    .filter(image => typeof image?.url === "string" && /^https:\/\//.test(image.url))
+    .map(image => ({
+      url: image.url,
+      width: Number.isFinite(image.width) ? image.width : 0,
+      height: Number.isFinite(image.height) ? image.height : 0
+    }));
+}
 
 function createStyleSheet() {
   const css = document.createElement("style");
@@ -419,13 +468,14 @@ function applyAppearance(themePreset: number, compactMode: boolean) {
 function getYTMTextRun(runs: { text: string }[]) {
   let final = "";
   for (const run of runs) {
-    final += run.text;
+    if (typeof run?.text === "string") final += run.text;
   }
   return final;
 }
 
 // This function helps hook YTM
 (async function () {
+  if (!musicPage) return;
   (await webFrame.executeJavaScript(playerCompatibilityScript))();
   (
     await webFrame.executeJavaScript(`
@@ -455,13 +505,14 @@ function getYTMTextRun(runs: { text: string }[]) {
 })();
 
 window.addEventListener("DOMContentLoaded", async () => {
-  if (window.location.hostname !== "music.youtube.com") {
-    if (window.location.hostname === "consent.youtube.com" || window.location.hostname === "accounts.google.com") {
+  if (!musicPage) {
+    if (topLevelHttps && (location.host === "consent.youtube.com" || location.host === "accounts.google.com")) {
       ipcRenderer.send("ytmView:loaded");
     }
     return;
   }
 
+  const store = new Store<StoreSchema>();
   let playerControlsReady = false;
   // Optional audio processing cannot block player hooks or remote commands.
   void (async () => {
@@ -486,7 +537,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   // Apply the lightweight visual shell immediately. Player and integration
   // hooks can finish in the background without exposing an unstyled page.
-  if (location.origin === "https://music.youtube.com") {
+  {
     createStyleSheet();
     let removeDrag: (() => void) | undefined;
     const applyTouchBrowse = (enabled: boolean) => {
@@ -864,12 +915,11 @@ window.addEventListener("DOMContentLoaded", async () => {
     const rawPlaylists = await (await webFrame.executeJavaScript(getPlaylistsScript))();
 
     const playlists = [];
-    for (const rawPlaylist of rawPlaylists) {
-      const playlist = rawPlaylist.playlistAddToOptionRenderer;
+    for (const rawPlaylist of Array.isArray(rawPlaylists) ? rawPlaylists : []) {
+      const playlist = rawPlaylist?.playlistAddToOptionRenderer;
+      if (!isIdentifier(playlist?.playlistId) || !Array.isArray(playlist.title?.runs)) continue;
       const images = playlist.thumbnail?.thumbnails ?? playlist.thumbnailRenderer?.playlistVideoThumbnailRenderer?.thumbnail?.thumbnails ?? [];
-      const thumbnails = (Array.isArray(images) ? images : [])
-        .filter((image: { url?: unknown }) => typeof image?.url === "string" && /^https?:\/\//.test(image.url))
-        .map((image: { url: string; width?: number; height?: number }) => ({ url: image.url, width: image.width ?? 0, height: image.height ?? 0 }));
+      const thumbnails = safeThumbnails(images);
       playlists.push({
         id: playlist.playlistId,
         title: getYTMTextRun(playlist.title.runs),

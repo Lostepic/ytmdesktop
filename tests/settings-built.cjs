@@ -13,16 +13,41 @@ if (!process.versions.electron) {
 } else {
   const { app, BrowserWindow, ipcMain } = require("electron");
   app.setPath("userData", process.argv[2]);
-  const values = { general: {}, appearance: { zoom: 80 }, playback: {}, integrations: {}, shortcuts: {} };
+  const values = { general: {}, appearance: { zoom: 80 }, playback: {}, integrations: {
+    companionServerEnabled: true, listenBrainzEnabled: true, hasListenBrainzToken: true
+  }, shortcuts: {} };
+  const devices = [{ id: "record-1", appName: "Test Deck", appId: "deck", appVersion: "1.0" }];
   const saved = [];
   ipcMain.on("settings:set", (_event, key, value) => {
     saved.push([key, value]);
   });
   ipcMain.handle("settings:get", (_event, key) => values[key] ?? {});
-  ipcMain.handle("memoryStore:get", () => false);
+  const memory = { safeStorageAvailable: true, updateState: "downloading" };
+  let subscriptions = 0;
+  ipcMain.on("memoryStore:subscribe", event => {
+    subscriptions++;
+    event.reply("memoryStore:stateChanged", memory);
+  });
+  const actions = [];
+  for (const channel of ["app:openReleases", "app:checkForUpdates", "app:restartApplicationForUpdate"]) {
+    ipcMain.on(channel, () => actions.push(channel));
+  }
   const preloadSource = fs.readFileSync(path.join(__dirname, "../src/renderer/windows/settings/preload.ts"), "utf8");
   for (const [, channel] of preloadSource.matchAll(/ipcRenderer\.invoke\("([^"]+)"/g)) {
-    ipcMain.handle(channel, () => (channel === "app:getVersion" ? require("../package.json").version : channel.includes("list") ? [] : false));
+    ipcMain.handle(channel, (event, value) => {
+      if (channel === "companions:list") return devices;
+      if (channel === "companions:revoke") {
+        saved.push([channel, value]);
+        devices.length = 0;
+        event.sender.send("companions:changed");
+        return true;
+      }
+      if (channel === "listenBrainz:setToken") {
+        saved.push([channel, value]);
+        return true;
+      }
+      return channel === "app:getVersion" ? require("../package.json").version : channel.includes("list") ? [] : false;
+    });
   }
   app
     .whenReady()
@@ -76,8 +101,55 @@ if (!process.versions.electron) {
           "[...document.querySelectorAll('.eq-band')].every(b => b.getBoundingClientRect().width > 100 && b.scrollWidth <= b.clientWidth + 1)"
         );
         assert.ok(layout, "EQ labels and sliders must fit at 80% interface scale");
-        await window.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('About')).click()");
+        const run = js => window.webContents.executeJavaScript(js);
+        const waitFor = async condition => {
+          for (let n = 0; n < 100; n++) {
+            if (await run(condition)) return;
+            await new Promise(resolve => setTimeout(resolve, 30));
+          }
+          assert.fail("Settings did not reach " + condition);
+        };
+        assert.equal(await run("typeof window.ytmd.safeStorage"), "undefined");
+        await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('Integrations')).click()");
+        await waitFor("document.body.innerText.includes('Test Deck')");
+        await run("document.querySelector('.authorized-companions-table button').click()");
+        await waitFor("document.body.innerText.includes('No authorized companions')");
+        assert.ok(saved.some(([key, value]) => key === "companions:revoke" && value === "record-1"));
+        assert.equal(await run("document.querySelector('.token-controls input').value"), "");
+        await run(`(() => {
+          const input = document.querySelector('.token-controls input');
+          input.value = 'test-only';
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        })()`);
+        await run("document.querySelector('.token-controls button[type=submit]').click()");
+        await waitFor("!document.querySelector('.token-controls input').value");
+        assert.ok(saved.some(([key, value]) => key === "listenBrainz:setToken" && value === "test-only"));
+        await run("document.querySelector('.token-controls button[type=button]').click()");
+        await waitFor("!document.querySelector('.token-controls button[type=button]')");
+        assert.ok(saved.some(([key, value]) => key === "listenBrainz:setToken" && value === null));
+        console.log("PASS: no generic storage bridge; revoke by pairing ID and replace or clear a write-only token");
+        await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('About')).click()");
         assert.ok((await text()).includes(require("../package.json").version));
+        assert.equal(subscriptions, 1);
+        assert.ok((await text()).includes("Downloading update"));
+        assert.ok(await run("document.querySelector('.update-check-button').disabled"));
+        const showUpdate = async (state, label) => {
+          memory.updateState = state;
+          window.webContents.send("memoryStore:stateChanged", memory);
+          await waitFor("document.body.innerText.includes(" + JSON.stringify(label) + ")");
+        };
+        await showUpdate("error", "Try again");
+        await run("document.querySelector('.update-check-button').click()");
+        await showUpdate("checking", "Checking for updates");
+        await showUpdate("current", "up to date");
+        assert.ok(!(await text()).includes("Update failed"));
+        await showUpdate("ready", "Restart to update");
+        await run("document.querySelector('.update-button').click()");
+        await showUpdate("disabled", "View latest release");
+        await run("[...document.querySelectorAll('.repository-button')].find(b => b.textContent.includes('View latest release')).click()");
+        await waitFor("!document.querySelector('.update-check-button')");
+        assert.deepEqual(actions, ["app:checkForUpdates", "app:restartApplicationForUpdate", "app:openReleases"]);
+        console.log("PASS: Settings restores update progress, retries, restarts and links to manual releases");
         window.webContents.setZoomFactor(1);
         for (const [width, height] of [[800, 436], [520, 320]]) {
           window.setContentSize(width, height);

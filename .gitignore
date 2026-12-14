@@ -57,9 +57,14 @@ typings/
 # Yarn Integrity file
 .yarn-integrity
 
-# dotenv environment variables file
+# Local credentials and signing material
 .env
-.env.test
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
 
 # parcel-bundler cache (https://parceljs.org/)
 .cache

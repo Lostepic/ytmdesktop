@@ -1,31 +1,18 @@
-const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** Whether a Host header names this machine's loopback interface, with any port. */
+/** Only accept a loopback authority, not a URL with credentials, a path or a query. */
 export function isLocalHostHeader(host: string | undefined): boolean {
-  if (typeof host !== "string" || host.length === 0 || host.length > 255) return false;
-  try {
-    return LOCAL_HOSTNAMES.has(new URL(`http://${host}`).hostname.toLowerCase());
-  } catch {
-    return false;
-  }
+  if (typeof host !== "string") return false;
+  const match = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i.exec(host);
+  return !!match && (match[1] === undefined || Number(match[1]) <= 65535);
 }
 
 /**
- * Whether a WebSocket handshake may proceed when the CORS wildcard setting is off.
- *
  * Native clients send no Origin, and local web views (such as a Stream Deck
- * property inspector) send "null", a file: origin or a loopback origin. Only a
- * page served from a real website is turned away.
+ * property inspector) send "null", a file: origin or a loopback origin.
+ * These checks complement, but never replace, pairing and token verification.
  */
-export function isTrustedSocketOrigin(origin: string | string[] | undefined): boolean {
-  if (origin === undefined) return true;
+export function isTrustedCompanionOrigin(origin: string | string[] | undefined): boolean {
+  if (origin === undefined || origin === "null" || origin === "file://" || origin === "file:///") return true;
   if (typeof origin !== "string") return false;
-  if (origin === "null") return true;
-  try {
-    const url = new URL(origin);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return true;
-    return LOCAL_HOSTNAMES.has(url.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
+  const match = /^https?:\/\/([^/]+)\/?$/i.exec(origin);
+  return !!match && isLocalHostHeader(match[1]);
 }

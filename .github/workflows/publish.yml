@@ -13,6 +13,8 @@ on:
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
+concurrency: release-${{ inputs.tag || github.ref_name }}
+
 # Build jobs install and run third-party dependencies, so they only get read access.
 # The single job that creates the release is the only one allowed to write.
 permissions:
@@ -43,11 +45,20 @@ jobs:
       # Windows code signing is optional: add a base64-encoded .pfx as the WINDOWS_CERTIFICATE
       # secret and its password as WINDOWS_CERTIFICATE_PASSWORD to sign the Windows build.
       HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      HAS_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}
     steps:
+      - name: Require a stable version tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::Expected vMAJOR.MINOR.PATCH"; exit 1; }
+      - name: Check Windows signing configuration
+        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERTIFICATE != env.HAS_WINDOWS_CERTIFICATE_PASSWORD
+        shell: pwsh
+        run: throw 'Set both WINDOWS_CERTIFICATE and WINDOWS_CERTIFICATE_PASSWORD or neither.'
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -55,6 +66,11 @@ jobs:
       - name: Verify release tag matches the app version
         run: node -e "if (process.env.RELEASE_TAG !== 'v' + require('./package.json').version) throw new Error('Release tag must match package.json version')"
       - run: yarn install --immutable
+      - name: Check release code and run unit tests
+        if: runner.os == 'Linux'
+        run: |
+          yarn check
+          yarn test:unit
       - name: Prepare Windows code signing certificate
         if: runner.os == 'Windows' && env.HAS_WINDOWS_CERTIFICATE == 'true'
         shell: pwsh
@@ -73,22 +89,16 @@ jobs:
         if: always() && runner.os == 'Windows' && env.WINDOWS_CERTIFICATE_FILE != ''
         shell: pwsh
         run: Remove-Item -Force -ErrorAction SilentlyContinue $env:WINDOWS_CERTIFICATE_FILE
+      - name: Check Windows installer contents and signing status
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/windows-installer.ps1 -RequireSigning:($env:HAS_WINDOWS_CERTIFICATE -eq 'true')
       - name: Verify packaged Windows startup before publishing
         if: runner.os == 'Windows'
         run: yarn test:windows-startup
-      - name: Build, sign, and archive macOS application
+      - name: Build, verify, and archive macOS application
         if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          yarn package --arch "${{ matrix.arch }}"
-          app="out/YTM Desktop-darwin-${{ matrix.arch }}/YTM Desktop.app"
-          destination="out/make/zip/darwin/${{ matrix.arch }}"
-          version="$(node -p "require('./package.json').version")"
-          archive="$destination/YTM Desktop-darwin-${{ matrix.arch }}-$version.zip"
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          mkdir -p "$destination"
-          ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+        run: bash config/package-macos.sh "${{ matrix.arch }}"
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.artifact }}
@@ -106,17 +116,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: artifacts
-          merge-multiple: true
+          merge-multiple: false
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          set -euo pipefail
+          export LC_ALL=C
           node <<'NODE'
           const fs = require('node:fs');
           const version = process.env.RELEASE_TAG.replace(/^v/, '');
@@ -124,58 +136,46 @@ jobs:
           if (!section) throw new Error('Missing changelog entry for ' + version);
           fs.writeFileSync('release-notes.md', '## ' + section.trim() + '\n');
           NODE
-          mapfile -d '' files < <(find artifacts -type f -print0)
-          repo=(--repo "${GITHUB_REPOSITORY}")
-          # Squirrel requires the package name, byte length and SHA-1 recorded in RELEASES.
+          repo=(--repo "$GITHUB_REPOSITORY")
           version="${RELEASE_TAG#v}"
           package="youtube_music_desktop_app-${version}-full.nupkg"
-          mapfile -d '' packages < <(find artifacts -type f -name "$package" -print0)
-          mapfile -d '' feeds < <(find artifacts -type f -name RELEASES -print0)
-          [[ ${#packages[@]} == 1 && ${#feeds[@]} == 1 ]] || { echo "::error::Expected one Windows package and feed"; exit 1; }
-          digest=$(sha1sum "${packages[0]}" | cut -d' ' -f1)
-          bytes=$(stat -c%s "${packages[0]}")
-          grep -Fxiq "$digest $package $bytes" <(sed '1s/^\xEF\xBB\xBF//;s/\r$//' "${feeds[0]}") || { echo "::error::Windows update feed does not match the package"; exit 1; }
+          names=(RELEASES "$package" "YTM.Desktop-$version.Setup.exe"
+            "YTM.Desktop-darwin-arm64-$version.zip" "YTM.Desktop-darwin-x64-$version.zip"
+            "youtube-music-desktop-app_${version}_amd64.deb" "youtube-music-desktop-app-${version}-1.x86_64.rpm")
 
-          publish_draft() {
-            # Use GitHub's final asset names and digests, including on a draft retry.
-            gh release view "$RELEASE_TAG" "${repo[@]}" --json assets --jq '
-              .assets | sort_by(.name)[] | select(.name != "SHA256SUMS")
-              | select(.size > 0 and (.digest | test("^sha256:[a-f0-9]{64}$")))
-              | (.digest | sub("^sha256:"; "")) + "  " + .name' > SHA256SUMS
-            for name in RELEASES "$package" "YTM.Desktop-$version.Setup.exe" \
-              "YTM.Desktop-darwin-arm64-$version.zip" "YTM.Desktop-darwin-x64-$version.zip" \
-              "youtube-music-desktop-app_${version}_amd64.deb" "youtube-music-desktop-app-${version}-1.x86_64.rpm"; do
-              grep -Fxq "$name" <(cut -c67- SHA256SUMS) || { echo "::error::Missing download or digest: $name"; exit 1; }
-            done
-            gh release upload "$RELEASE_TAG" SHA256SUMS "${repo[@]}" --clobber
-            gh release edit "$RELEASE_TAG" "${repo[@]}" --draft=false
-          }
-          if gh release view "${RELEASE_TAG}" "${repo[@]}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" "${repo[@]}" --notes-file release-notes.md
-            if [ "$(gh release view "${RELEASE_TAG}" "${repo[@]}" --json isDraft --jq .isDraft)" = "true" ]; then
-              # Nobody can download from a draft yet, so a re-run may replace what an earlier attempt uploaded.
-              gh release upload "${RELEASE_TAG}" "${files[@]}" "${repo[@]}" --clobber
-              publish_draft
-            else
-              # Installers on a published release may already be downloaded or served to the updater.
-              # A rebuild never replaces them: only assets the release does not have yet are added.
-              existing="$(gh release view "${RELEASE_TAG}" "${repo[@]}" --json assets --jq '.assets[].name')"
-              missing=()
-              for file in "${files[@]}"; do
-                name="$(basename "$file")"
-                # GitHub stores spaces in asset names as periods.
-                if grep -Fxq -- "${name// /.}" <<<"$existing"; then
-                  echo "::warning::${name} is already published on ${RELEASE_TAG} and was left unchanged. Delete it from the release first to replace it."
-                else
-                  missing+=("$file")
-                fi
-              done
-              if [ "${#missing[@]}" -gt 0 ]; then
-                gh release upload "${RELEASE_TAG}" "${missing[@]}" "${repo[@]}"
-              fi
+          # Keep artifacts separate until we can reject collisions, including GitHub's space-to-dot normalization.
+          mapfile -d '' files < <(find artifacts ! -type d -print0)
+          [[ ${#files[@]} == ${#names[@]} ]] || { echo "::error::Expected exactly seven release files"; exit 1; }
+          mkdir uploads
+          for file in "${files[@]}"; do
+            name="${file##*/}"
+            [[ -f "$file" && ! -L "$file" && -s "$file" ]] || { echo "::error::Invalid release file"; exit 1; }
+            ln -- "$file" "uploads/${name// /.}"
+          done
+          cd uploads
+          # Hashing the explicit list fails if any expected filename is missing.
+          sha256sum "${names[@]}" > SHA256SUMS
+          digest=$(sha1sum "$package" | cut -d' ' -f1)
+          bytes=$(stat -c%s "$package")
+          mapfile -t feed < <(sed '1s/^\xEF\xBB\xBF//;s/\r$//' RELEASES)
+          [[ ${#feed[@]} == 1 && "${feed[0]}" == "${digest^^} $package $bytes" ]] || { echo "::error::Invalid Windows update feed"; exit 1; }
+
+          if draft=$(gh release view "$RELEASE_TAG" "${repo[@]}" --json isDraft --jq .isDraft); then
+            gh release edit "$RELEASE_TAG" "${repo[@]}" --notes-file ../release-notes.md
+            # A rebuild must never mix new bytes with an already published feed, package or manifest.
+            if [[ "$draft" == false ]]; then
+              echo "Published release: updated notes only."
+              exit 0
             fi
+            [[ "$draft" == true ]] || exit 1
           else
-            # Uploading to a draft keeps a half-finished release from reaching users and the updater.
-            gh release create "${RELEASE_TAG}" "${files[@]}" "${repo[@]}" --draft --notes-file release-notes.md --title "YTM Desktop ${RELEASE_TAG}"
-            publish_draft
+            gh release create "$RELEASE_TAG" "${repo[@]}" --draft --verify-tag --notes-file ../release-notes.md --title "YTM Desktop $RELEASE_TAG"
           fi
+
+          gh release upload "$RELEASE_TAG" "${repo[@]}" "${names[@]}" SHA256SUMS --clobber
+          # Compare the entire draft, including the manifest itself, before exposing it to the updater.
+          { cat SHA256SUMS; sha256sum SHA256SUMS; } | sort -k2 | awk '{print "sha256:" $1 "\t" $2}' > expected
+          gh release view "$RELEASE_TAG" "${repo[@]}" --json assets --jq '
+            .assets | sort_by(.name)[] | [.digest, .name] | @tsv' > uploaded
+          diff -u expected uploaded
+          gh release edit "$RELEASE_TAG" "${repo[@]}" --draft=false

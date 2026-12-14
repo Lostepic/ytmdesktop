@@ -48,7 +48,9 @@ Get the installer for your platform from [GitHub Releases](https://github.com/Lo
 | macOS | `darwin-arm64` ZIP for Apple Silicon; `darwin-x64` ZIP for Intel |
 | Linux x64 | `.deb` for Debian/Ubuntu; `.rpm` for Fedora/RHEL |
 
-See the [installation and update guide](docs/USER-GUIDE.md#downloads-and-updates) for platform-specific steps, signing notes, and [download verification](docs/USER-GUIDE.md#verify-a-download).
+Open **Settings → About** to check for updates on installed Windows copies. For macOS and Linux, download the latest package from Releases.
+
+The Windows installer is unsigned. See the [Windows security report](https://github.com/Lostepic/ytmdesktop/issues/100) and [download verification guide](docs/USER-GUIDE.md#verify-a-download). If security software flags a download, don't run it.
 
 ## What you can do
 

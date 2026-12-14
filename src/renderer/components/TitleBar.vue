@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeMount, onBeforeUnmount, ref } from "vue";
+import { onBeforeUnmount, ref } from "vue";
+import { useMemoryState } from "../memory-state";
 
 const props = defineProps({
   title: {
@@ -58,27 +59,7 @@ function restartApplicationForUpdate() {
   window.ytmd.restartApplicationForUpdate();
 }
 
-const ytmViewUnresponsive = ref<boolean>(false);
-const appUpdateDownloaded = ref<boolean>(false);
-let removeMemoryStoreListener: (() => void) | undefined;
-
-if (props.isMainWindow) {
-  const memoryStore = window.ytmd.memoryStore;
-
-  onBeforeMount(async () => {
-    ytmViewUnresponsive.value = (await memoryStore.get("ytmViewUnresponsive")) ?? false;
-    appUpdateDownloaded.value = (await memoryStore.get("appUpdateDownloaded")) ?? false;
-  });
-
-  removeMemoryStoreListener = memoryStore.onStateChanged(newState => {
-    ytmViewUnresponsive.value = newState.ytmViewUnresponsive;
-    appUpdateDownloaded.value = newState.appUpdateDownloaded;
-  });
-}
-
-onBeforeUnmount(() => {
-  removeMemoryStoreListener?.();
-});
+const memory = useMemoryState(props.isMainWindow);
 </script>
 
 <template>
@@ -87,16 +68,16 @@ onBeforeUnmount(() => {
       <div class="title">
         <span v-if="icon" class="icon material-symbols-outlined">{{ icon }}</span>
         <img v-if="iconFile" class="icon" :src="iconFile" />
-        <p v-if="title && !centerTitleText" class="title-text">{{ title }}{{ ytmViewUnresponsive ? " (Unresponsive)" : "" }}</p>
+        <p v-if="title && !centerTitleText" class="title-text">{{ title }}{{ memory.ytmViewUnresponsive ? " (Unresponsive)" : "" }}</p>
       </div>
     </div>
     <div v-if="title && centerTitleText" class="center">
-      <p class="title-text">{{ title }}{{ ytmViewUnresponsive ? " (Unresponsive)" : "" }}</p>
+      <p class="title-text">{{ title }}{{ memory.ytmViewUnresponsive ? " (Unresponsive)" : "" }}</p>
     </div>
     <div class="right">
       <div v-if="isMainWindow" class="update-buttons">
         <button
-          v-if="appUpdateDownloaded"
+          v-if="memory.updateState === 'ready'"
           class="app-button update-button"
           tabindex="1"
           title="Update ready! Click to restart"

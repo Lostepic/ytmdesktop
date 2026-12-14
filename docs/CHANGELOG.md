@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.5.7 — Installer, updates and desktop reliability
+
+- Show update progress in **Settings → About** even after reopening the window. Retry failed checks or downloads and open the latest GitHub release directly when manual updates are needed.
+- Load desktop and Settings status in a single snapshot per window. Handle conflicting keyboard shortcuts consistently and ignore commands while the player is unavailable.
+- Keep Stream Deck pairings intact if secure storage is temporarily unavailable. Removing a device only revokes the selected pairing, even if a new connection was approved while Settings was open.
+- Give code requests and approvals separate short retry limits. Reopening pairing starts a fresh session and cancels outstanding approvals.
+- Keep saved ListenBrainz credentials and companion token hashes in the main process. Settings can replace or remove a token without displaying it again.
+- Read local plugin manifests only when opening Integrations. Skip oversized or invalid files, duplicate IDs and unknown permissions.
+- Limit player controls and custom styling to the music site. Keep sign-in URLs out of diagnostic logs and let manual player recovery work after automatic retries stop.
+- Separate Windows setup and shortcut maintenance from normal startup. Prevent unpacked previews from changing the installed app's protocol handler or starting its updater.
+- Include the app licence and Chromium notices in the Windows installer. Check the contents of the app package, installer and update feed before publishing.
+- Verify the Intel and Apple Silicon executable architectures before creating macOS archives. CI now provides the same package formats as the release workflow.
+- Update Fastify, TypeBox and packaging tools. Remove the archived Squirrel startup helper and unused build plugins.
+- Verify the expected release files and their SHA-256 checksums against the GitHub draft. A later rebuild cannot replace or add files on a published release.
+
 ## 3.5.6 — Long queues and companion reliability
 
 - Browse earlier and later tracks directly in Small Display **Up Next**. Each page renders at most 60 entries and keeps the original queue positions, including automix tracks.

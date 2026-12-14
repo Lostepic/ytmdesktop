@@ -56,7 +56,6 @@ export default class Enhancements {
       if (sponsorChanged && value.sponsorBlockEnabled && this.currentVideoId) void this.loadSponsorSegments(this.currentVideoId);
     });
     playerStateStore.addEventListener(state => void this.onState(state));
-    void this.validatePluginManifests();
   }
 
   private async onState(state: PlayerState): Promise<void> {
@@ -248,31 +247,6 @@ export default class Enhancements {
       await fs.writeFile(path.join(app.getPath("userData"), "local-performance.json"), JSON.stringify(this.telemetry, null, 2), "utf8");
     } catch (error) {
       log.warn("Local telemetry write failed", error);
-    }
-  }
-
-  private async validatePluginManifests(): Promise<void> {
-    if (!this.store.get("integrations.pluginManagerEnabled")) return;
-    const directory = path.join(app.getPath("userData"), "plugins");
-    const allowedPermissions = new Set(["player.read", "player.control", "nowPlaying.read", "network.sponsorblock", "network.listenbrainz"]);
-    try {
-      await fs.mkdir(directory, { recursive: true });
-      const files = (await fs.readdir(directory)).filter(file => file.endsWith(".json"));
-      for (const file of files) {
-        const manifest = JSON.parse(await fs.readFile(path.join(directory, file), "utf8")) as { id?: string; name?: string; permissions?: string[] };
-        if (
-          !manifest.id ||
-          !manifest.name ||
-          !Array.isArray(manifest.permissions) ||
-          manifest.permissions.some(permission => !allowedPermissions.has(permission))
-        ) {
-          log.warn(`Plugin manifest rejected: ${file}`);
-          continue;
-        }
-        log.info(`Plugin discovered (awaiting explicit permission grant): ${manifest.name} [${manifest.permissions.join(", ")}]`);
-      }
-    } catch (error) {
-      log.warn("Plugin manifest scan failed", error);
     }
   }
 }

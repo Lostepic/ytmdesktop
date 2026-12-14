@@ -3,15 +3,15 @@ import Fastify, { FastifyError, FastifyInstance } from "fastify";
 import CompanionServerAPIv1 from "./api/v1";
 import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
 import Conf from "conf";
-import { safeStorage, WebContentsView } from "electron";
+import { WebContentsView } from "electron";
 import { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
-import { AuthToken } from "~shared/integrations/companion-server/types";
-import { DefaultEventsMap, RemoteSocket, Server as SocketIOServer } from "socket.io";
+import { Server as SocketIOServer } from "socket.io";
 import cors from "@fastify/cors";
 import MemoryStore from "../../memory-store";
 import log from "electron-log";
 import { isDefinedAPIError } from "./api-shared/errors";
-import { isLocalHostHeader, isTrustedSocketOrigin } from "./api-shared/origin";
+import { clearAuthTokenCache, readStoredAuthTokens } from "./api-shared/auth";
+import { isLocalHostHeader, isTrustedCompanionOrigin } from "./api-shared/origin";
 
 export default class CompanionServer implements IIntegration {
   private listenIp = "127.0.0.1";
@@ -25,10 +25,11 @@ export default class CompanionServer implements IIntegration {
   private createServer() {
     const corsWildcardEnabled = this.store.get("integrations.companionServerCORSWildcardEnabled", false) === true;
     this.fastifyServer = Fastify().withTypeProvider<TypeBoxTypeProvider>();
-    // The server only listens on loopback, so every legitimate client addresses it by a loopback name.
-    // Any other Host header means a browser was pointed here through DNS rebinding.
+    // CORS controls whether a page can read a response, not whether the request is processed.
+    const allowClient = (host: string | undefined, origin: string | undefined) =>
+      isLocalHostHeader(host) && (corsWildcardEnabled || isTrustedCompanionOrigin(origin));
     this.fastifyServer.addHook("onRequest", (request, reply, done) => {
-      if (!isLocalHostHeader(request.headers.host)) {
+      if (!allowClient(request.headers.host, request.headers.origin)) {
         reply.code(403).send({ error: "FORBIDDEN" });
         return;
       }
@@ -47,10 +48,14 @@ export default class CompanionServer implements IIntegration {
       // The cors option above does not apply to WebSocket upgrades, which browsers allow cross-origin.
       // Without this any website could open a socket to the companion server.
       allowRequest: (request, callback) => {
-        callback(null, isLocalHostHeader(request.headers.host) && (corsWildcardEnabled || isTrustedSocketOrigin(request.headers.origin)));
+        callback(null, allowClient(request.headers.host, request.headers.origin));
       }
     });
     this.fastifyServer.decorate("io", io);
+    this.fastifyServer.addHook("preClose", async () => {
+      // Close upgraded connections before Fastify waits for HTTP clients to drain.
+      io.engine.close();
+    });
     this.fastifyServer.addHook("onClose", async () => {
       await io.close();
     });
@@ -69,7 +74,7 @@ export default class CompanionServer implements IIntegration {
     this.fastifyServer.setErrorHandler((error: FastifyError, request, reply) => {
       if (!isDefinedAPIError(error)) {
         if (!error.statusCode || error.statusCode >= 500) {
-          log.error(error);
+          log.error("Companion API request failed");
           reply.send(new Error("An internal server error occurred"));
           return;
         }
@@ -100,58 +105,48 @@ export default class CompanionServer implements IIntegration {
       return;
     }
 
-    if (!this.fastifyServer || (this.fastifyServer && !this.fastifyServer.server.listening)) {
-      this.createServer();
-      try {
-        await this.fastifyServer.listen({
-          host: this.listenIp,
-          port: this.listenPort
-        });
-      } catch (error) {
-        log.error("Companion server failed to start", error);
-        await this.fastifyServer.close().catch((): void => undefined);
-        this.fastifyServer = null;
-        return;
-      }
-      this.storeListener = this.store.onDidChange("integrations", async (newState, oldState) => {
-        if (newState.companionServerAuthTokens === oldState?.companionServerAuthTokens) return;
-
-        const encryptedTokens = newState.companionServerAuthTokens;
-        let validTokenIds: string[] = [];
-        try {
-          validTokenIds = encryptedTokens
-            ? JSON.parse(safeStorage.decryptString(Buffer.from(encryptedTokens, "hex"))).map((authToken: AuthToken) => authToken.id)
-            : [];
-        } catch (error) {
-          log.warn("Could not read companion authorization data while refreshing active connections", error);
-        }
-        if (this.fastifyServer.server.listening) {
-          const namespaces = this.fastifyServer.io._nsps.keys();
-          let sockets: RemoteSocket<DefaultEventsMap, { tokenId: string }>[] = [];
-
-          for (const namespace of namespaces) {
-            const namespacedSockets = await this.fastifyServer.io.of(namespace).fetchSockets();
-            sockets = sockets.concat(namespacedSockets);
-          }
-
-          for (const socket of sockets) {
-            if (!validTokenIds.includes(socket.data.tokenId)) {
-              socket.disconnect(true);
-            }
-          }
-        }
-      });
+    if (this.fastifyServer) return;
+    this.createServer();
+    const server = this.fastifyServer;
+    try {
+      await server.listen({ host: this.listenIp, port: this.listenPort });
+    } catch (error) {
+      log.error("Companion server failed to start", error);
+      if (this.fastifyServer === server) await this.disable();
+      return;
     }
+    // A quick off/on while listen() was pending may already have replaced this server.
+    if (this.fastifyServer !== server) return;
+    this.storeListener = this.store.onDidChange("integrations", (newState, oldState) => {
+      if (newState.companionServerAuthTokens === oldState?.companionServerAuthTokens) return;
+
+      clearAuthTokenCache();
+      const validTokenIds = new Set<string>();
+      try {
+        for (const token of readStoredAuthTokens(newState.companionServerAuthTokens)) validTokenIds.add(token.id);
+      } catch {
+        log.warn("Could not read companion authorization data while refreshing active connections");
+      }
+      // The desktop server has one local authenticated namespace. Revoking a
+      // device should take effect immediately, without waiting on other sockets.
+      for (const socket of server.io.of("/api/v1/realtime").sockets.values()) {
+        if (!validTokenIds.has(socket.data.tokenId)) socket.disconnect(true);
+      }
+    });
   }
 
   public async disable() {
-    if (this.fastifyServer) {
-      await this.fastifyServer.close().catch(error => log.warn("Companion server failed to close cleanly", error));
-      if (this.storeListener) {
-        this.storeListener();
-        this.storeListener = null;
-      }
-      this.fastifyServer = null;
+    const server = this.fastifyServer;
+    if (!server) return;
+    this.fastifyServer = null;
+    this.storeListener?.();
+    this.storeListener = null;
+    try {
+      await server.close();
+    } catch (error) {
+      log.warn("Companion server failed to close cleanly", error);
+    } finally {
+      clearAuthTokenCache();
     }
   }
 

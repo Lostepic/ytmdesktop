@@ -1,6 +1,7 @@
 import { WebContentsView } from "electron";
 import fs from "fs";
 import path from "node:path";
+import { readLocalText } from "../../local-text";
 import { isMusicPage } from "../../music-access";
 import Conf from "conf";
 import log from "electron-log";
@@ -106,15 +107,8 @@ export default class CustomCSS implements IIntegration {
       return;
     }
 
-    let content: string;
-    try {
-      const stat = await fs.promises.stat(cssPath);
-      if (!stat.isFile() || stat.size > 2 * 1024 * 1024) {
-        this.closeWatcher();
-        return;
-      }
-      content = await fs.promises.readFile(cssPath, "utf8");
-    } catch {
+    const content = await readLocalText(cssPath, 2 * 1024 * 1024);
+    if (content === null) {
       this.closeWatcher();
       return;
     }

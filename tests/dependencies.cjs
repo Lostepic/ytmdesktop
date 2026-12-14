@@ -81,7 +81,7 @@ const EventEmitter = require("node:events");
     },
     clearTimeout: timer => timers.delete(timer)
   });
-  const { getTemporaryAuthCode: issue, getIsTemporaryAuthCodeValidAndRemove: consume } = authModule.exports;
+  const { issue, consume } = authModule.exports.createPairingCodes();
   const [first, other] = await Promise.all([issue("deck", "1.0.0", "Deck"), issue("obs", "2.0.0", "OBS")]);
   assert.equal(first, "9999");
   assert.equal(other, "0000", "a collision wraps around without waiting for a timer");
@@ -153,7 +153,7 @@ const EventEmitter = require("node:events");
   const memoryEvents = new EventEmitter();
   let pairing = false;
   const memoryStore = {
-    get: key => key === "companionServerAuthWindowEnabled" && pairing,
+    get: key => key === "safeStorageAvailable" || (key === "companionServerAuthWindowEnabled" && pairing),
     set: (key, value) => {
       assert.equal(key, "companionServerAuthWindowEnabled");
       const previous = pairing;
@@ -186,6 +186,8 @@ const EventEmitter = require("node:events");
     exports: module.exports,
     __dirname,
     ALL_WINDOWS_VITE_DEV_SERVER_URL: null,
+    // Fastify checks instanceof Error before translating a thrown error into an HTTP status.
+    Error,
     setInterval,
     clearInterval,
     Buffer,
@@ -234,8 +236,10 @@ const EventEmitter = require("node:events");
     }
   });
   companion.provide(store, memoryStore, { webContents });
-  companion.createServer();
+  companion.listenPort = 0;
+  await companion.enable();
   const server = companion.fastifyServer;
+  assert.ok(server?.server.listening);
   try {
     let response = await server.inject({ method: "GET", url: "/api/v1/state" });
     assert.equal(response.statusCode, 401);
@@ -308,9 +312,13 @@ const EventEmitter = require("node:events");
       method: "POST", url: "/api/v1/auth/requestcode", payload: { appId, appName: "Stream Deck", appVersion: "1.0.0" }
     });
     const requestApproval = code => server.inject({ method: "POST", url: "/api/v1/auth/request", payload: { appId, code } });
+    const burst = () => Promise.all(Array.from({ length: 21 }, requestCode));
+    assert.equal((await burst()).filter(reply => reply.statusCode === 429).length, 1);
     memoryStore.set("companionServerAuthWindowEnabled", true);
-    const firstCode = (await requestCode()).json().code;
-    const pendingCode = (await requestCode()).json().code;
+    const attempts = await burst();
+    assert.equal(attempts.filter(reply => reply.statusCode === 200).length, 20);
+    assert.equal(attempts.filter(reply => reply.statusCode === 429).length, 1);
+    const [firstCode, pendingCode] = attempts.filter(reply => reply.statusCode === 200).map(reply => reply.json().code);
     const pendingApproval = Promise.resolve(requestApproval(pendingCode));
     await Promise.race([promptShown.promise, pendingApproval.then(reply => assert.fail(reply.body))]);
     assert.equal(prompts.length, 1);
@@ -320,6 +328,8 @@ const EventEmitter = require("node:events");
     assert.equal((await pendingApproval).json().code, "AUTHORIZATION_DENIED");
     assert.equal(ipcMain.listenerCount(`companionAuthorization:result:${prompts[0].requestId}`), 0);
     assert.equal((await requestApproval(firstCode)).json().code, "AUTHORIZATION_INVALID");
+    assert.equal((await requestCode()).statusCode, 200, "a new pairing session gets a fresh retry budget");
+    console.log("PASS: independent pairing retry budgets, burst cap and immediate session reset");
     assert.equal(prompts.length, 1, "an unused code cannot cross pairing sessions");
     memoryStore.set("companionServerAuthWindowEnabled", false);
     console.log("PASS: closing pairing cancels approval dialogs and invalidates unused codes");
@@ -330,15 +340,14 @@ const EventEmitter = require("node:events");
       headers: { authorization: tokens[1] },
       payload: { command: "changeVideo", data: { videoId: "not a video id" } }
     });
-    // Errors raised inside this test's VM realm are not Error instances to Fastify, so compare the code, not the status.
+    assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, "INVALID_CHANGE_REQUEST", response.body);
     await pause();
     response = await server.inject({ method: "POST", url: "/api/v1/command", headers: { authorization: tokens[2] }, payload: { command: "seekTo", data: 5 } });
     assert.equal(response.json().code, "INVALID_SEEK_POSITION", "seeking with nothing loaded is a client error, not a server fault");
 
-    await server.listen({ host: "127.0.0.1", port: 0 });
     const WebSocket = require("ws");
-    const connect = (headers, auth) =>
+    const connect = (headers, auth, keepOpen = false) =>
       new Promise(resolve => {
         const socket = new WebSocket(`ws://127.0.0.1:${server.server.address().port}/socket.io/?EIO=4&transport=websocket`, { headers });
         socket.on("error", () => {});
@@ -347,6 +356,7 @@ const EventEmitter = require("node:events");
           const packet = data.toString();
           if (packet.startsWith("0{")) return socket.send(`40/api/v1/realtime,${JSON.stringify(auth)}`);
           if (!packet.startsWith("40/api/v1/realtime") && !packet.startsWith("44/api/v1/realtime")) return;
+          if (keepOpen && packet.startsWith("40")) return resolve(socket);
           socket.close();
           resolve(packet.startsWith("40") ? "connected" : "refused");
         });
@@ -373,8 +383,19 @@ const EventEmitter = require("node:events");
     assert.equal(pairing, false);
     assert.equal(await connect({ Origin: "file://" }, { token: approved.json().token }), "connected");
     console.log("PASS: a newly approved Stream Deck companion can connect after pairing closes");
+    const kept = await connect({}, { token: approved.json().token }, true);
+    const revoked = await connect({}, { token: tokens[0] }, true);
+    const waitForClose = socket => EventEmitter.once(socket, "close", { signal: AbortSignal.timeout(5000) });
+    const disconnected = waitForClose(revoked);
+    assert.equal(revokeCompanion(store, "0"), true);
+    await disconnected;
+    assert.equal(kept.readyState, WebSocket.OPEN);
+    const closed = waitForClose(kept);
+    await Promise.all([companion.disable(), closed]);
+    assert.equal(server.server.listening, false);
+    console.log("PASS: revocation disconnects only its live client; server shutdown drains open sockets");
   } finally {
-    await server.close();
+    await companion.disable();
     assert.equal(memoryEvents.listenerCount("changed"), 0);
   }
 

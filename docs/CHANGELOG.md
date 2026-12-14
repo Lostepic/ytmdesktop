@@ -5,6 +5,7 @@
 - Show update progress in **Settings → About** even after reopening the window. Retry failed checks or downloads and open the latest GitHub release directly when manual updates are needed.
 - Load desktop and Settings status in a single snapshot per window. Handle conflicting keyboard shortcuts consistently and ignore commands while the player is unavailable.
 - Keep Stream Deck pairings intact if secure storage is temporarily unavailable. Removing a device only revokes the selected pairing, even if a new connection was approved while Settings was open.
+- Give code requests and approvals separate short retry limits. Reopening pairing starts a fresh session and cancels outstanding approvals.
 - Keep saved ListenBrainz credentials and companion token hashes in the main process. Settings can replace or remove a token without displaying it again.
 - Read local plugin manifests only when opening Integrations. Skip oversized or invalid files, duplicate IDs and unknown permissions.
 - Limit player controls and custom styling to the music site. Keep sign-in URLs out of diagnostic logs and let manual player recovery work after automatic retries stop.

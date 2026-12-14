@@ -321,8 +321,16 @@ function state(progress, overrides = {}) {
   {
     const fs = require("node:fs/promises");
     const { listPluginManifests } = await load("plugin-manifests.ts");
+    const { readLocalText } = await load("local-text.ts");
     const fixture = await fs.mkdtemp(path.join(require("node:os").tmpdir(), "ytmd-manifests-"));
     try {
+      const css = path.join(fixture, "theme.css");
+      const stylesheet = "/* 音楽 */ .player { color: red; }";
+      await fs.writeFile(css, stylesheet);
+      assert.equal(await readLocalText(css, Buffer.byteLength(stylesheet)), stylesheet);
+      assert.equal(await readLocalText(css, Buffer.byteLength(stylesheet) - 1), null);
+      assert.equal(await readLocalText(fixture, 1024), null);
+      assert.equal(await readLocalText(path.join(fixture, "missing.css"), 1024), null);
       const directory = path.join(fixture, "plugins");
       assert.equal((await listPluginManifests(directory)).length, 0);
       const manifest = { id: "test.player", name: "Test player", permissions: ["player.read"] };
@@ -345,7 +353,9 @@ function state(progress, overrides = {}) {
         const linkedFolder = path.join(fixture, "linked-folder");
         await fs.symlink(directory, linkedFolder, process.platform === "win32" ? "junction" : "dir");
         assert.equal((await listPluginManifests(linkedFolder)).length, 0, "A linked plugins directory must not be followed");
-        await fs.symlink(outside, path.join(directory, "linked.json"), "file");
+        const linked = path.join(directory, "linked.json");
+        await fs.symlink(outside, linked, "file");
+        assert.equal(await readLocalText(linked, 65536), null);
       } catch (error) {
         // Windows can disallow creating links without developer privileges.
         if (process.platform !== "win32" || error.code !== "EPERM") throw error;
@@ -355,6 +365,42 @@ function state(progress, overrides = {}) {
       await fs.rm(fixture, { recursive: true, force: true });
     }
     console.log("PASS: limited declarative plugin discovery, invalid files and duplicate grants");
+  }
+
+  {
+    // Exercise the Windows fallback even on hosts without permission to create symlinks.
+    const info = { isFile: () => true, dev: 1n, ino: 2n, size: 3n };
+    let entry = info, opens = 0, closes = 0, bytes = 0;
+    const descriptor = {
+      stat: async () => info,
+      read: async (buffer, offset, length) => {
+        assert.ok(length <= 4 - offset);
+        buffer[offset] = 97;
+        bytes++;
+        return { bytesRead: 1 };
+      },
+      close: async () => { closes++; }
+    };
+    const { readLocalText } = await load("local-text.ts", undefined, {
+      require: name => {
+        if (name === "node:fs") return { constants: { O_RDONLY: 0 } };
+        if (name === "node:fs/promises") return {
+          open: async () => { opens++; return descriptor; },
+          lstat: async () => { assert.equal(opens, closes + 1); return entry; }
+        };
+        return require(name);
+      }
+    });
+    assert.equal(await readLocalText("growing.css", 3), null);
+    assert.equal(bytes, 4, "Partial reads must stop at the original size plus one byte");
+    entry = { ...info, ino: 3n };
+    assert.equal(await readLocalText("replaced.json", 3), null);
+    entry = { ...info, isFile: () => false };
+    assert.equal(await readLocalText("linked.css", 3), null);
+    assert.equal(bytes, 4, "Rejected paths must not read contents");
+    assert.equal(opens, 3);
+    assert.equal(closes, opens);
+    console.log("PASS: bounded single-handle local text reads, size changes and link checks");
   }
 
   {

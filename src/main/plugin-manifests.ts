@@ -1,6 +1,6 @@
-import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir } from "node:fs/promises";
+import { lstat, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { readLocalText } from "./local-text";
 
 const maxBytes = 64 * 1024;
 const allowed = new Set(["player.read", "player.control", "nowPlaying.read", "network.sponsorblock", "network.listenbrainz"]);
@@ -16,22 +16,6 @@ function parseManifest(json: string): Manifest | null {
   return { id, name: name.trim(), permissions: [...new Set<string>(permissions)] };
 }
 
-async function readManifest(path: string): Promise<Manifest | null> {
-  const before = await lstat(path);
-  if (!before.isFile() || before.size > maxBytes) return null;
-  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try {
-    const info = await file.stat();
-    if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino || info.size > maxBytes) return null;
-    // Never use an unbounded read, even if the file grows after the size check.
-    const buffer = Buffer.alloc(info.size + 1);
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    return bytesRead === info.size ? parseManifest(buffer.toString("utf8", 0, bytesRead)) : null;
-  } finally {
-    await file.close();
-  }
-}
-
 export async function listPluginManifests(directory: string): Promise<Manifest[]> {
   const byId = new Map<string, Manifest | null>();
   try {
@@ -40,7 +24,9 @@ export async function listPluginManifests(directory: string): Promise<Manifest[]
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       try {
-        const manifest = await readManifest(join(directory, entry.name));
+        const json = await readLocalText(join(directory, entry.name), maxBytes);
+        if (json === null) continue;
+        const manifest = parseManifest(json);
         // Ambiguous IDs must not share the same permission grants.
         if (manifest) byId.set(manifest.id, byId.has(manifest.id) ? null : manifest);
       } catch {

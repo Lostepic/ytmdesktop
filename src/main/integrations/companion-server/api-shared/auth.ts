@@ -8,45 +8,48 @@ import type { AuthToken, CompanionSummary } from "../../../../shared/integration
 const codeCount = 10_000;
 const codeLifetimeMs = 60_000;
 type Pairing = { appId: string; appVersion: string; appName: string };
-const temporaryCodeMap = new Map<string, { data: Pairing; expiresAt: number; timer: NodeJS.Timeout }>();
+// Each server owns its pending codes. Closing a pairing session cancels the
+// outstanding timers, including approvals that never reached the user.
+export function createPairingCodes() {
+  const pending = new Map<string, { data: Pairing; expiresAt: number; timer: NodeJS.Timeout }>();
 
-export function clearTemporaryAuthCodes() {
-  for (const { timer } of temporaryCodeMap.values()) clearTimeout(timer);
-  temporaryCodeMap.clear();
-}
-
-function activePairing(code: string) {
-  const entry = temporaryCodeMap.get(code);
-  if (!entry || Date.now() < entry.expiresAt) return entry;
-  // Enforce the deadline even when the main process has not run the timer yet.
-  clearTimeout(entry.timer);
-  temporaryCodeMap.delete(code);
-  return undefined;
-}
-
-export async function getTemporaryAuthCode(appId: string, appVersion: string, appName: string) {
-  // Reserve synchronously. A collision must not delay the connector or overwrite another pairing.
-  const start = crypto.randomInt(codeCount);
-  for (let offset = 0; offset < codeCount; offset++) {
-    const code = String((start + offset) % codeCount).padStart(4, "0");
-    if (activePairing(code)) continue;
-
-    const timer = setTimeout(() => {
-      if (temporaryCodeMap.get(code)?.timer === timer) temporaryCodeMap.delete(code);
-    }, codeLifetimeMs);
-    timer.unref();
-    temporaryCodeMap.set(code, { data: { appId, appVersion, appName }, expiresAt: Date.now() + codeLifetimeMs, timer });
-    return code;
+  function active(code: string) {
+    const entry = pending.get(code);
+    if (!entry || Date.now() < entry.expiresAt) return entry;
+    clearTimeout(entry.timer);
+    pending.delete(code);
+    return undefined;
   }
-  return null;
-}
 
-export function getIsTemporaryAuthCodeValidAndRemove(appId: string, code: string) {
-  const entry = activePairing(code);
-  if (!entry || entry.data.appId !== appId) return false;
-  clearTimeout(entry.timer);
-  temporaryCodeMap.delete(code);
-  return entry.data;
+  function issue(appId: string, appVersion: string, appName: string) {
+    const start = crypto.randomInt(codeCount);
+    for (let offset = 0; offset < codeCount; offset++) {
+      const code = String((start + offset) % codeCount).padStart(4, "0");
+      if (active(code)) continue;
+      const timer = setTimeout(() => {
+        if (pending.get(code)?.timer === timer) pending.delete(code);
+      }, codeLifetimeMs);
+      timer.unref();
+      pending.set(code, { data: { appId, appVersion, appName }, expiresAt: Date.now() + codeLifetimeMs, timer });
+      return code;
+    }
+    return null;
+  }
+
+  function consume(appId: string, code: string) {
+    const entry = active(code);
+    if (!entry || entry.data.appId !== appId) return false;
+    clearTimeout(entry.timer);
+    pending.delete(code);
+    return entry.data;
+  }
+
+  function clear() {
+    for (const { timer } of pending.values()) clearTimeout(timer);
+    pending.clear();
+  }
+
+  return { issue, consume, clear };
 }
 
 export function readStoredAuthTokens(encrypted: string | null): AuthToken[] {

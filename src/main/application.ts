@@ -528,18 +528,13 @@ store.onDidAnyChange(async (newState, oldState) => {
     memoryStore.set("companionServerAuthWindowEnabled", false);
   }
 
-  if (newState.integrations.companionServerCORSWildcardEnabled && !oldState.integrations.companionServerCORSWildcardEnabled) {
-    // Check if the companion server has been enabled and needs a restart from CORS wildcard change
-    if (newState.integrations.companionServerEnabled && oldState.integrations.companionServerEnabled) {
-      await companionServer.disable();
-      await companionServer.enable();
-    }
-  } else if (!newState.integrations.companionServerCORSWildcardEnabled && oldState.integrations.companionServerCORSWildcardEnabled) {
-    // Check if the companion server has been disabled and needs a restart from CORS wildcard change
-    if (newState.integrations.companionServerEnabled && oldState.integrations.companionServerEnabled) {
-      await companionServer.disable();
-      await companionServer.enable();
-    }
+  if (
+    newState.integrations.companionServerEnabled &&
+    oldState.integrations.companionServerEnabled &&
+    newState.integrations.companionServerCORSWildcardEnabled !== oldState.integrations.companionServerCORSWildcardEnabled
+  ) {
+    await companionServer.disable();
+    if (store.get("integrations.companionServerEnabled")) await companionServer.enable();
   }
 
   if (newState.integrations.discordPresenceEnabled) {

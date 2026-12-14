@@ -6,14 +6,7 @@ import type MemoryStore from "../../../../memory-store";
 import playerStateStore, { PlayerState, RepeatMode } from "../../../../player-state-store";
 import { isolatedRendererPreferences } from "../../../../renderer-isolation";
 import { isMusicPage } from "../../../../music-access";
-import {
-  clearTemporaryAuthCodes,
-  createAuthToken,
-  getIsTemporaryAuthCodeValidAndRemove,
-  getTemporaryAuthCode,
-  isAuthValid,
-  isAuthValidMiddleware
-} from "../../api-shared/auth";
+import { createAuthToken, createPairingCodes, isAuthValid, isAuthValidMiddleware } from "../../api-shared/auth";
 import { fastifyRateLimit } from "@fastify/rate-limit";
 import crypto from "crypto";
 import {
@@ -111,11 +104,12 @@ const isYouTubeIdentifier = (value?: string) => value == null || /^[a-zA-Z0-9_-]
 
 const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> = async (fastify, options) => {
   const memoryStore = options.getMemoryStore();
+  const codes = createPairingCodes();
   const authorizationWindows: BrowserWindow[] = [];
   let pairingSession = 0;
   const endPairing = () => {
     pairingSession++;
-    clearTemporaryAuthCodes();
+    codes.clear();
     for (const window of authorizationWindows) {
       if (!window.isDestroyed()) window.close();
     }
@@ -275,14 +269,20 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
     timeWindow: 1000 * 60
   });
 
+  // Allow bursts from both Stream Deck's actions and its property inspector.
+  // Each route has a separate budget. Closed-gate retries never count toward
+  // the next session, and clients cannot change the key by changing appId.
+  const pairingLimit = {
+    max: 20,
+    timeWindow: 1000,
+    keyGenerator: () => (memoryStore.get("companionServerAuthWindowEnabled") ? String(pairingSession) : "closed")
+  };
+
   fastify.post<{ Body: APIV1RequestCodeBodyType }>(
     "/auth/requestcode",
     {
       config: {
-        // The official connector retries from both its action and property
-        // inspector. Pairing is already protected by the explicit five-minute
-        // gate, one-time code, approval prompt, expiry, and window cap.
-        rateLimit: false
+        rateLimit: pairingLimit
       },
       schema: {
         body: APIV1RequestCodeBody
@@ -296,7 +296,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
         throw new AuthorizationDisabledError();
       }
 
-      const code = await getTemporaryAuthCode(request.body.appId, request.body.appVersion, request.body.appName);
+      const code = codes.issue(request.body.appId, request.body.appVersion, request.body.appName);
       if (code) {
         response.send({
           code
@@ -311,7 +311,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
     "/auth/request",
     {
       config: {
-        rateLimit: false
+        rateLimit: pairingLimit
       },
       schema: {
         body: APIV1RequestTokenBody
@@ -332,7 +332,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       }
 
       // API Users: Make sure you /requestcode above
-      const authData = getIsTemporaryAuthCodeValidAndRemove(request.body.appId, request.body.code);
+      const authData = codes.consume(request.body.appId, request.body.code);
       if (!authData) {
         throw new AuthorizationInvalidError();
       }

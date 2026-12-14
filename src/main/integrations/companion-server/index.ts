@@ -5,7 +5,7 @@ import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
 import Conf from "conf";
 import { WebContentsView } from "electron";
 import { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
-import { DefaultEventsMap, RemoteSocket, Server as SocketIOServer } from "socket.io";
+import { Server as SocketIOServer } from "socket.io";
 import cors from "@fastify/cors";
 import MemoryStore from "../../memory-store";
 import log from "electron-log";
@@ -52,8 +52,11 @@ export default class CompanionServer implements IIntegration {
       }
     });
     this.fastifyServer.decorate("io", io);
+    this.fastifyServer.addHook("preClose", async () => {
+      // Close upgraded connections before Fastify waits for HTTP clients to drain.
+      io.engine.close();
+    });
     this.fastifyServer.addHook("onClose", async () => {
-      clearAuthTokenCache();
       await io.close();
     });
     this.fastifyServer.register(CompanionServerAPIv1, {
@@ -102,57 +105,48 @@ export default class CompanionServer implements IIntegration {
       return;
     }
 
-    if (!this.fastifyServer || (this.fastifyServer && !this.fastifyServer.server.listening)) {
-      this.createServer();
-      try {
-        await this.fastifyServer.listen({
-          host: this.listenIp,
-          port: this.listenPort
-        });
-      } catch (error) {
-        log.error("Companion server failed to start", error);
-        await this.fastifyServer.close().catch((): void => undefined);
-        this.fastifyServer = null;
-        return;
-      }
-      this.storeListener = this.store.onDidChange("integrations", async (newState, oldState) => {
-        if (newState.companionServerAuthTokens === oldState?.companionServerAuthTokens) return;
-
-        clearAuthTokenCache();
-        const encryptedTokens = newState.companionServerAuthTokens;
-        let validTokenIds: string[] = [];
-        try {
-          validTokenIds = readStoredAuthTokens(encryptedTokens).map(authToken => authToken.id);
-        } catch {
-          log.warn("Could not read companion authorization data while refreshing active connections");
-        }
-        if (this.fastifyServer.server.listening) {
-          const namespaces = this.fastifyServer.io._nsps.keys();
-          let sockets: RemoteSocket<DefaultEventsMap, { tokenId: string }>[] = [];
-
-          for (const namespace of namespaces) {
-            const namespacedSockets = await this.fastifyServer.io.of(namespace).fetchSockets();
-            sockets = sockets.concat(namespacedSockets);
-          }
-
-          for (const socket of sockets) {
-            if (!validTokenIds.includes(socket.data.tokenId)) {
-              socket.disconnect(true);
-            }
-          }
-        }
-      });
+    if (this.fastifyServer) return;
+    this.createServer();
+    const server = this.fastifyServer;
+    try {
+      await server.listen({ host: this.listenIp, port: this.listenPort });
+    } catch (error) {
+      log.error("Companion server failed to start", error);
+      if (this.fastifyServer === server) await this.disable();
+      return;
     }
+    // A quick off/on while listen() was pending may already have replaced this server.
+    if (this.fastifyServer !== server) return;
+    this.storeListener = this.store.onDidChange("integrations", (newState, oldState) => {
+      if (newState.companionServerAuthTokens === oldState?.companionServerAuthTokens) return;
+
+      clearAuthTokenCache();
+      const validTokenIds = new Set<string>();
+      try {
+        for (const token of readStoredAuthTokens(newState.companionServerAuthTokens)) validTokenIds.add(token.id);
+      } catch {
+        log.warn("Could not read companion authorization data while refreshing active connections");
+      }
+      // The desktop server has one local authenticated namespace. Revoking a
+      // device should take effect immediately, without waiting on other sockets.
+      for (const socket of server.io.of("/api/v1/realtime").sockets.values()) {
+        if (!validTokenIds.has(socket.data.tokenId)) socket.disconnect(true);
+      }
+    });
   }
 
   public async disable() {
-    if (this.fastifyServer) {
-      await this.fastifyServer.close().catch(error => log.warn("Companion server failed to close cleanly", error));
-      if (this.storeListener) {
-        this.storeListener();
-        this.storeListener = null;
-      }
-      this.fastifyServer = null;
+    const server = this.fastifyServer;
+    if (!server) return;
+    this.fastifyServer = null;
+    this.storeListener?.();
+    this.storeListener = null;
+    try {
+      await server.close();
+    } catch (error) {
+      log.warn("Companion server failed to close cleanly", error);
+    } finally {
+      clearAuthTokenCache();
     }
   }
 

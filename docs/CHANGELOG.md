@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 3.5.6 — Long queues and companion reliability
 
-- Update Electron to 45.6.0 and refresh the Vite, Vue, and ESLint build tools.
+- Browse earlier and later tracks directly in Small Display **Up Next**. Each page renders at most 60 entries and keeps the original queue positions, including automix tracks.
+- Stop copying and rebuilding an unchanged playlist when volume, mute, like or ad state changes.
+- Issue Stream Deck pairing codes immediately instead of waiting for a timer. Codes remain single-use, expire after a minute, and still require approval.
+- Report an unavailable player to companion clients during recovery and stop waiting on interrupted playlist requests. Reject fractional queue positions.
+- Update Electron to 45.7.0, Vue to 3.5.47 and Vite to 8.4.2, and refresh compatible tooling.
 - Update Engine.IO, its WebSocket dependencies, minimatch, and archive packaging tools. Legacy installer callers now use current glob matching through a callback adapter.
+- Check the Windows update feed against its package before publishing, and include a SHA256SUMS file for verifying downloads. Checksums are not a publisher signature.
 
 ## 3.5.5 — Security and reliability hardening
 

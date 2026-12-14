@@ -29,7 +29,7 @@ export const AuthorizationInvalidError = createError<[]>("AUTHORIZATION_INVALID"
 export const AuthorizationTimeOutError = createError<[]>("AUTHORIZATION_TIME_OUT", "Authorization timed out", 504);
 export const AuthorizationDeniedError = createError<[]>("AUTHORIZATION_DENIED", "Authorization request denied", 403);
 export const AuthorizationTooManyError = createError<[]>("AUTHORIZATION_TOO_MANY", "Too many authorization requests currently active", 503);
-export const YouTubeMusicUnavailableError = createError<[]>("YOUTUBE_MUSIC_UNVAILABLE", "YouTube Music is currently unvailable", 503);
+export const YouTubeMusicUnavailableError = createError<[]>("YOUTUBE_MUSIC_UNVAILABLE", "YouTube Music is currently unavailable", 503);
 export const YouTubeMusicTimeOutError = createError<[]>("YOUTUBE_MUSIC_TIME_OUT", "Response from YouTube Music took too long", 504);
 
 export function isDefinedAPIError(error: FastifyError): boolean {

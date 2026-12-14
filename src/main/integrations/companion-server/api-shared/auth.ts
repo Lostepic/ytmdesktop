@@ -5,55 +5,43 @@ import { FastifyReply, FastifyRequest, HookHandlerDoneFunction } from "fastify";
 import { StoreSchema } from "../../../../shared/store/schema";
 import { AuthToken } from "../../../../shared/integrations/companion-server/types";
 
-const temporaryCodeMap: { [code: string]: { appId: string; appVersion: string; appName: string } } = {};
+const codeCount = 10_000;
+const codeLifetimeMs = 60_000;
+type Pairing = { appId: string; appVersion: string; appName: string };
+const temporaryCodeMap = new Map<string, { data: Pairing; expiresAt: number; timer: NodeJS.Timeout }>();
 
-async function getUnusedCode() {
-  return new Promise<string>(resolve => {
-    let code;
-    const generateStart = Date.now();
-    // Because of this setInterval it does take 250ms before it executes which delays everything by 250ms
-    const interval = setInterval(() => {
-      // Failsafe timeout bail. It could be that every code is exhausted or we simply didn't find a code fast enough
-      if (Date.now() - generateStart > 3 * 1000) {
-        clearInterval(interval);
-        resolve(null);
-      }
-
-      // randomInt's upper bound is exclusive, so 10 is needed for the digit 9 to appear.
-      code = `${crypto.randomInt(0, 10)}${crypto.randomInt(0, 10)}${crypto.randomInt(0, 10)}${crypto.randomInt(0, 10)}`;
-      if (!temporaryCodeMap[code]) {
-        clearInterval(interval);
-        resolve(code);
-      }
-    }, 250);
-  });
+function activePairing(code: string) {
+  const entry = temporaryCodeMap.get(code);
+  if (!entry || Date.now() < entry.expiresAt) return entry;
+  // Enforce the deadline even when the main process has not run the timer yet.
+  clearTimeout(entry.timer);
+  temporaryCodeMap.delete(code);
+  return undefined;
 }
 
 export async function getTemporaryAuthCode(appId: string, appVersion: string, appName: string) {
-  const code = await getUnusedCode();
-  if (code) {
-    temporaryCodeMap[code] = {
-      appId,
-      appVersion,
-      appName
-    };
-    setTimeout(() => {
-      delete temporaryCodeMap[code];
-    }, 60 * 1000);
+  // Reserve synchronously. A collision must not delay the connector or overwrite another pairing.
+  const start = crypto.randomInt(codeCount);
+  for (let offset = 0; offset < codeCount; offset++) {
+    const code = String((start + offset) % codeCount).padStart(4, "0");
+    if (activePairing(code)) continue;
+
+    const timer = setTimeout(() => {
+      if (temporaryCodeMap.get(code)?.timer === timer) temporaryCodeMap.delete(code);
+    }, codeLifetimeMs);
+    timer.unref();
+    temporaryCodeMap.set(code, { data: { appId, appVersion, appName }, expiresAt: Date.now() + codeLifetimeMs, timer });
+    return code;
   }
-  return code;
+  return null;
 }
 
 export function getIsTemporaryAuthCodeValidAndRemove(appId: string, code: string) {
-  if (temporaryCodeMap[code]) {
-    if (temporaryCodeMap[code].appId === appId) {
-      const data = temporaryCodeMap[code];
-      delete temporaryCodeMap[code];
-      return data;
-    }
-  }
-
-  return false;
+  const entry = activePairing(code);
+  if (!entry || entry.data.appId !== appId) return false;
+  clearTimeout(entry.timer);
+  temporaryCodeMap.delete(code);
+  return entry.data;
 }
 
 export function createAuthToken(store: Conf<StoreSchema>, appId: string, appVersion: string, appName: string) {

@@ -195,6 +195,7 @@ let smallDisplayBrowsing = false;
 let lastSmallDisplayState = "";
 let smallDisplayQueueOpen = false;
 let previousTouchQueue: PlayerState["queue"] | undefined;
+let touchQueuePage: number | undefined;
 let desktopRendererReported = false;
 let ytmRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
 let ytmRecentCrashes: number[] = [];
@@ -1630,15 +1631,24 @@ app.on("ready", async () => {
     publishSmallDisplayState();
     if (!smallDisplayQueueOpen || previousTouchQueue === state.queue || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isCrashed()) return;
     previousTouchQueue = state.queue;
-    mainWindow.webContents.send("smallDisplay:queue", smallDisplayQueue(state));
+    const page = smallDisplayQueue(state, touchQueuePage);
+    touchQueuePage = page.start;
+    mainWindow.webContents.send("smallDisplay:queue", page);
   });
-  ipcMain.on("smallDisplay:watchQueue", (event, open) => {
+  ipcMain.on("smallDisplay:watchQueue", (event, open, requestedIndex?: number) => {
     if (!senderIs(event.sender, mainWindow) || typeof open !== "boolean") return;
+    if (requestedIndex !== undefined && (!Number.isSafeInteger(requestedIndex) || requestedIndex < 0)) return;
     smallDisplayQueueOpen = open && store.get("appearance.smallDisplayMode") === true;
-    if (!smallDisplayQueueOpen) return;
+    if (!smallDisplayQueueOpen) {
+      previousTouchQueue = undefined;
+      touchQueuePage = undefined;
+      return;
+    }
     const state = playerStateStore.getState();
     previousTouchQueue = state.queue;
-    event.sender.send("smallDisplay:queue", smallDisplayQueue(state));
+    const page = smallDisplayQueue(state, requestedIndex);
+    touchQueuePage = page.start;
+    event.sender.send("smallDisplay:queue", page);
   });
   ipcMain.on("smallDisplay:playQueueItem", (event, index, id) => {
     if (!senderIs(event.sender, mainWindow) || !smallDisplayQueueOpen || !ytmView || ytmView.webContents.isDestroyed()) return;

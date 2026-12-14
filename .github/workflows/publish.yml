@@ -126,12 +126,36 @@ jobs:
           NODE
           mapfile -d '' files < <(find artifacts -type f -print0)
           repo=(--repo "${GITHUB_REPOSITORY}")
+          # Squirrel requires the package name, byte length and SHA-1 recorded in RELEASES.
+          version="${RELEASE_TAG#v}"
+          package="youtube_music_desktop_app-${version}-full.nupkg"
+          mapfile -d '' packages < <(find artifacts -type f -name "$package" -print0)
+          mapfile -d '' feeds < <(find artifacts -type f -name RELEASES -print0)
+          [[ ${#packages[@]} == 1 && ${#feeds[@]} == 1 ]] || { echo "::error::Expected one Windows package and feed"; exit 1; }
+          digest=$(sha1sum "${packages[0]}" | cut -d' ' -f1)
+          bytes=$(stat -c%s "${packages[0]}")
+          grep -Fxiq "$digest $package $bytes" <(sed '1s/^\xEF\xBB\xBF//;s/\r$//' "${feeds[0]}") || { echo "::error::Windows update feed does not match the package"; exit 1; }
+
+          publish_draft() {
+            # Use GitHub's final asset names and digests, including on a draft retry.
+            gh release view "$RELEASE_TAG" "${repo[@]}" --json assets --jq '
+              .assets | sort_by(.name)[] | select(.name != "SHA256SUMS")
+              | select(.size > 0 and (.digest | test("^sha256:[a-f0-9]{64}$")))
+              | (.digest | sub("^sha256:"; "")) + "  " + .name' > SHA256SUMS
+            for name in RELEASES "$package" "YTM.Desktop-$version.Setup.exe" \
+              "YTM.Desktop-darwin-arm64-$version.zip" "YTM.Desktop-darwin-x64-$version.zip" \
+              "youtube-music-desktop-app_${version}_amd64.deb" "youtube-music-desktop-app-${version}-1.x86_64.rpm"; do
+              grep -Fxq "$name" <(cut -c67- SHA256SUMS) || { echo "::error::Missing download or digest: $name"; exit 1; }
+            done
+            gh release upload "$RELEASE_TAG" SHA256SUMS "${repo[@]}" --clobber
+            gh release edit "$RELEASE_TAG" "${repo[@]}" --draft=false
+          }
           if gh release view "${RELEASE_TAG}" "${repo[@]}" >/dev/null 2>&1; then
             gh release edit "${RELEASE_TAG}" "${repo[@]}" --notes-file release-notes.md
             if [ "$(gh release view "${RELEASE_TAG}" "${repo[@]}" --json isDraft --jq .isDraft)" = "true" ]; then
               # Nobody can download from a draft yet, so a re-run may replace what an earlier attempt uploaded.
               gh release upload "${RELEASE_TAG}" "${files[@]}" "${repo[@]}" --clobber
-              gh release edit "${RELEASE_TAG}" "${repo[@]}" --draft=false
+              publish_draft
             else
               # Installers on a published release may already be downloaded or served to the updater.
               # A rebuild never replaces them: only assets the release does not have yet are added.
@@ -153,5 +177,5 @@ jobs:
           else
             # Uploading to a draft keeps a half-finished release from reaching users and the updater.
             gh release create "${RELEASE_TAG}" "${files[@]}" "${repo[@]}" --draft --notes-file release-notes.md --title "YTM Desktop ${RELEASE_TAG}"
-            gh release edit "${RELEASE_TAG}" "${repo[@]}" --draft=false
+            publish_draft
           fi

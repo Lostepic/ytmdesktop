@@ -128,10 +128,12 @@ if (!process.versions.electron) {
           return result.result.value;
         };
         const loaded = new Promise(resolve => ipcMain.once("ytmView:loaded", resolve));
+        const firstStoreUpdate = new Promise(resolve => ipcMain.once("ytmView:storeStateChanged", (_event, queue) => resolve(queue)));
         await win.loadURL("https://music.youtube.com/");
         // Verify a command received before the store/player startup completes.
         win.webContents.send("remoteControl:execute", "setVolume", 42);
         await loaded;
+        assert.deepEqual(await firstStoreUpdate, { items: [], automixItems: [] }, "Initial queue must reach the main process");
         assert.equal(await evaluate("getComputedStyle(document.querySelector('ytmusic-guide-renderer')).display"), "none");
         if (mode === "direct") {
           const swipe = await evaluate(`(() => {
@@ -206,6 +208,20 @@ if (!process.versions.electron) {
         );
         assert.equal(latestStoreState[2], 42, `${mode}: volume state reaches companion integrations`);
         assert.equal(latestStoreState[3], false, `${mode}: mute state reaches companion integrations`);
+        if (mode === "direct") {
+          const updateStore = async expression => {
+            const received = new Promise(resolve => ipcMain.once("ytmView:storeStateChanged", (_event, ...args) => resolve(args)));
+            await evaluate(expression + "; subscribers.forEach(fn=>fn())");
+            return received;
+          };
+          const [replacement] = await updateStore("state.queue = { items: [{ playlistPanelVideoRenderer: { videoId: 'first' } }] }");
+          assert.equal(replacement.items[0].playlistPanelVideoRenderer.videoId, "first");
+          const [unchanged, , volume] = await updateStore("state.player.volume = 57");
+          assert.equal(unchanged, undefined, "Volume-only updates must not retransmit the queue");
+          assert.equal(volume, 57);
+          assert.equal((await updateStore("state.queue = null"))[0], null, "Explicitly removed queues must be cleared");
+          await updateStore("state.queue = {items:[],automixItems:[]}");
+        }
         const playlistReply = new Promise(resolve => ipcMain.once(`ytmView:getPlaylists:response:${mode}`, (_event, value) => resolve(value)));
         win.webContents.send("ytmView:getPlaylists", mode);
         const playlists = await playlistReply;

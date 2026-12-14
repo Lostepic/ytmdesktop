@@ -31,6 +31,48 @@ const EventEmitter = require("node:events");
   assert.equal(reloaded.get("appearance.zoom"), 80);
   console.log("PASS: Conf settings and saved companion credentials survive reload");
 
+  const authBundle = await require("esbuild").build({
+    entryPoints: [path.join(root, "src/main/integrations/companion-server/api-shared/auth.ts")],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    write: false,
+    external: ["electron"]
+  });
+  const authModule = { exports: {} };
+  let now = 0;
+  const timers = new Set();
+  vm.runInNewContext(authBundle.outputFiles[0].text, {
+    module: authModule,
+    exports: authModule.exports,
+    Date: { now: () => now },
+    require: name => name === "crypto" ? { randomInt: max => max - 1 } : name === "electron" ? {} : require(name),
+    setTimeout: (run, delay) => {
+      assert.equal(delay, 60_000);
+      const timer = { run, unref() {} };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeout: timer => timers.delete(timer)
+  });
+  const { getTemporaryAuthCode: issue, getIsTemporaryAuthCodeValidAndRemove: consume } = authModule.exports;
+  const [first, other] = await Promise.all([issue("deck", "1.0.0", "Deck"), issue("obs", "2.0.0", "OBS")]);
+  assert.equal(first, "9999");
+  assert.equal(other, "0000", "a collision wraps around without waiting for a timer");
+  const originalTimer = [...timers][0];
+  assert.equal(consume("obs", first), false);
+  assert.equal(consume("deck", first).appName, "Deck");
+  assert.equal(consume("deck", first), false, "pairing codes are single use");
+  assert.equal(timers.has(originalTimer), false);
+  now = 10_000;
+  assert.equal(await issue("deck", "1.0.1", "Updated Deck"), first);
+  now = 60_000;
+  originalTimer.run();
+  assert.equal(consume("obs", other), false, "expired codes are invalid even before their timer runs");
+  assert.equal(consume("deck", first).appVersion, "1.0.1", "an earlier timer cannot expire a reused code");
+  assert.equal(timers.size, 0);
+  console.log("PASS: immediate companion pairing, collisions, expiry, and one-time codes");
+
   const { outputFiles } = await require("esbuild").build({
     entryPoints: [path.join(__dirname, "../src/main/integrations/companion-server/index.ts")],
     bundle: true,
@@ -74,7 +116,9 @@ const EventEmitter = require("node:events");
   const companion = new module.exports.default();
   let playlistChannel;
   const playlists = [{ id: "test-list", title: "Test playlist", thumbnails: [{ url: "https://example.com/art.jpg", width: 240, height: 240 }] }];
-  const webContents = {
+  const webContents = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    isCrashed: () => false,
     send: (...args) => {
       if (args[0] === "ytmView:getPlaylists") {
         playlistChannel = `ytmView:getPlaylists:response:${args[1]}`;
@@ -84,7 +128,7 @@ const EventEmitter = require("node:events");
         });
       } else commands.push(args);
     }
-  };
+  });
   companion.provide(store, { get: () => false }, { webContents });
   companion.createServer();
   const server = companion.fastifyServer;
@@ -117,6 +161,32 @@ const EventEmitter = require("node:events");
     console.log("PASS: companion playlist artwork, trusted reply validation and request listener cleanup");
 
     const pause = () => new Promise(resolve => setTimeout(resolve, 150));
+    const send = (token, payload) => server.inject({ method: "POST", url: "/api/v1/command", headers: { authorization: token }, payload });
+    assert.equal(webContents.listenerCount("destroyed"), 0);
+    assert.equal(webContents.listenerCount("render-process-gone"), 0);
+    await pause();
+    const interrupted = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      isCrashed: () => false,
+      send: (_channel, id) => {
+        playlistChannel = `ytmView:getPlaylists:response:${id}`;
+        interrupted.isCrashed = () => true;
+        interrupted.emit("render-process-gone");
+      }
+    });
+    companion.provide(store, { get: () => false }, { webContents: interrupted });
+    response = await server.inject({ method: "GET", url: "/api/v1/playlists", headers: { authorization: tokens[1] } });
+    assert.equal(response.json().code, "YOUTUBE_MUSIC_UNVAILABLE");
+    assert.equal(ipcMain.listenerCount(playlistChannel), 0);
+    assert.equal(interrupted.listenerCount("destroyed"), 0);
+    assert.equal(interrupted.listenerCount("render-process-gone"), 0);
+    response = await send(tokens[0], { command: "next" });
+    assert.equal(response.json().code, "YOUTUBE_MUSIC_UNVAILABLE");
+    companion.provide(store, { get: () => false }, { webContents });
+    assert.equal((await send(tokens[1], { command: "next" })).statusCode, 204);
+    assert.equal(commands.at(-1)[1], "next");
+    assert.equal((await send(tokens[2], { command: "playQueueIndex", data: 0.5 })).statusCode, 400);
+    console.log("PASS: companion rejects interrupted playlist reads and recovers on a new player");
     response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "attacker.example:9863" } });
     assert.equal(response.statusCode, 403, "a rebound DNS name must not reach the API");
     response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "127.0.0.1:9863" } });

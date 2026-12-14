@@ -48,12 +48,12 @@ Get the installer for your platform from [GitHub Releases](https://github.com/Lo
 | macOS | `darwin-arm64` ZIP for Apple Silicon; `darwin-x64` ZIP for Intel |
 | Linux x64 | `.deb` for Debian/Ubuntu; `.rpm` for Fedora/RHEL |
 
-See the [installation and update guide](docs/USER-GUIDE.md#downloads-and-updates) for platform-specific steps and signing notes.
+See the [installation and update guide](docs/USER-GUIDE.md#downloads-and-updates) for platform-specific steps, signing notes, and [download verification](docs/USER-GUIDE.md#verify-a-download).
 
 ## What you can do
 
 - **Make the player your own.** Choose a built-in theme, use the compact mini-player, control playback with global shortcuts, or pick up where you left off when you launch the app.
-- **Use a smaller screen.** Small Display mode gives you large playback controls, swipeable browsing, search, and an Up Next queue that opens at the current track. Now Playing adapts to portrait and landscape.
+- **Use a smaller screen.** Small Display mode gives you large playback controls, swipeable browsing, and search. Up Next opens at the current track and lets you page through long queues without leaving the player.
 - **Tune the sound.** The optional ten-band EQ has presets, a preamp, and automatic headroom. It changes the tone, not the quality of the stream supplied by YouTube Music.
 - **Connect your desktop tools.** Pair a compatible Stream Deck connector, export now-playing data locally for OBS, or enable Discord Rich Presence, ListenBrainz, or SponsorBlock. Optional performance telemetry stays on your device.
 

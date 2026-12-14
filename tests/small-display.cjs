@@ -83,12 +83,13 @@ if (!process.versions.electron) {
   ipcMain.on("smallDisplay:search", (_event, query) => searches.push(query));
   ipcMain.on("smallDisplay:back", () => backRequests++);
   ipcMain.on("smallDisplay:playQueueItem", (_event, ...args) => selected.push(args));
-  ipcMain.on("smallDisplay:watchQueue", (event, open) => {
+  ipcMain.on("smallDisplay:watchQueue", (event, open, start = 0) => {
     subscriptions.push(open);
     if (open)
       event.sender.send("smallDisplay:queue", {
-        hasMore: false,
-        items: Array.from({ length: 30 }, (_v, index) => ({
+        start,
+        hasMore: start === 0,
+        items: Array.from({ length: start ? 5 : 60 }, (_v, i) => i + start).map(index => ({
           index,
           id: `track-${index}`,
           title: `Long track title ${index} — a radio mix`,
@@ -189,7 +190,7 @@ if (!process.versions.electron) {
       await evaluate("document.querySelector('[aria-label=\"Up Next\"]').click()");
       await pause();
       assert.equal(subscriptions.at(-1), true);
-      assert.equal(await evaluate("document.querySelectorAll('.track').length"), 30);
+      assert.equal(await evaluate("document.querySelectorAll('.track').length"), 60);
       const scrollTop = () => evaluate("document.querySelector('.queue-scroll').scrollTop");
       const initial = await scrollTop();
       assert.ok(initial > 0, "queue opens at the current track");
@@ -211,6 +212,17 @@ if (!process.versions.electron) {
       await evaluate("document.querySelectorAll('.track')[7].click()");
       await pause();
       assert.deepEqual(selected, [[7, "track-7"]]);
+      await evaluate("document.querySelector('.queue-page').click()");
+      await pause();
+      assert.equal(await evaluate("document.querySelectorAll('.track').length"), 5);
+      assert.equal(await scrollTop(), 0);
+      await evaluate("document.querySelector('.track').click()");
+      await pause();
+      assert.deepEqual(selected.at(-1), [60, "track-60"]);
+      await evaluate("document.querySelector('.queue-page').click()");
+      await pause();
+      assert.equal(await evaluate("document.querySelectorAll('.track').length"), 60);
+      assert.ok((await scrollTop()) > initial, "returning to earlier tracks lands near the page boundary");
       await fs.promises.writeFile(path.join(directory, "small-display-queue.png"), (await window.webContents.capturePage()).toPNG());
       console.log("Queue preview:", path.join(directory, "small-display-queue.png"));
       await evaluate("document.querySelector('[aria-label=\"Back to now playing\"]').click()");

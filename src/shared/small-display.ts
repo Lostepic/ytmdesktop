@@ -44,7 +44,8 @@ export function smallDisplayBrowseEndpoint(page: unknown): string | undefined {
   }
 }
 export type SmallDisplayQueueItem = { index: number; id: string; title: string; artist: string; artwork: string; duration: string; current: boolean };
-export type SmallDisplayQueue = { items: SmallDisplayQueueItem[]; hasMore: boolean };
+export const QUEUE_PAGE_SIZE = 60;
+export type SmallDisplayQueue = { items: SmallDisplayQueueItem[]; start: number; hasMore: boolean };
 export type SmallDisplayCommand = "previous" | "playPause" | "next" | "toggleLike" | "shuffle" | "repeatMode" | "seekTo" | "setVolume" | "mute" | "unmute";
 
 export const EMPTY_SMALL_DISPLAY_PLAYER: SmallDisplayPlayer = {

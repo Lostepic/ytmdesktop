@@ -18,13 +18,13 @@ const player = ref<PlayerSnapshot>({ ...EMPTY_SMALL_DISPLAY_PLAYER });
 const fullscreen = ref(false);
 const browseQuery = ref("");
 const queueOpen = ref(false);
-const queue = ref<QueueSnapshot>({ items: [], hasMore: false });
+const queue = ref<QueueSnapshot>({ items: [], start: 0, hasMore: false });
 const display = window.ytmd.smallDisplay;
 const removeQueue = display.onQueue(value => {
   queue.value = value;
 });
 watch(queueOpen, open => {
-  if (open) queue.value = { items: [], hasMore: false };
+  if (open) queue.value = { items: [], start: 0, hasMore: false };
   display.watchQueue(open);
 });
 let presentationReceived = false;
@@ -125,6 +125,7 @@ onMounted(() => {
       @back="queueOpen = false"
       @browse="display.browse(true)"
       @play="display.playQueueItem"
+      @page="display.watchQueue(true, $event)"
       @toggle="display.command('playPause')"
     />
     <SmallDisplayPlayer

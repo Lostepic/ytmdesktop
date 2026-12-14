@@ -1,10 +1,19 @@
 import { BrowserWindow, ipcMain, WebContentsView } from "electron";
 import Conf from "conf";
 import { FastifyPluginCallback, FastifyPluginOptions } from "fastify";
-import { StoreSchema } from "~shared/store/schema";
+import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
+import type MemoryStore from "../../../../memory-store";
 import playerStateStore, { PlayerState, RepeatMode } from "../../../../player-state-store";
 import { isolatedRendererPreferences } from "../../../../renderer-isolation";
-import { createAuthToken, getIsTemporaryAuthCodeValidAndRemove, getTemporaryAuthCode, isAuthValid, isAuthValidMiddleware } from "../../api-shared/auth";
+import { isMusicPage } from "../../../../music-access";
+import {
+  clearTemporaryAuthCodes,
+  createAuthToken,
+  getIsTemporaryAuthCodeValidAndRemove,
+  getTemporaryAuthCode,
+  isAuthValid,
+  isAuthValidMiddleware
+} from "../../api-shared/auth";
 import { fastifyRateLimit } from "@fastify/rate-limit";
 import crypto from "crypto";
 import {
@@ -86,6 +95,7 @@ const transformPlayerState = (state: PlayerState) => {
 
 interface CompanionServerAPIv1Options extends FastifyPluginOptions {
   getStore: () => Conf<StoreSchema>;
+  getMemoryStore: () => MemoryStore<MemoryStoreSchema>;
   getYtmView: () => WebContentsView;
 }
 
@@ -96,12 +106,29 @@ type Playlist = {
   thumbnailUrl?: string;
 };
 
-const authorizationWindows: BrowserWindow[] = [];
-
 // The same character set the ytmd:// protocol handler accepts. An absent identifier is valid.
 const isYouTubeIdentifier = (value?: string) => value == null || /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 
 const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> = async (fastify, options) => {
+  const memoryStore = options.getMemoryStore();
+  const authorizationWindows: BrowserWindow[] = [];
+  let pairingSession = 0;
+  const endPairing = () => {
+    pairingSession++;
+    clearTemporaryAuthCodes();
+    for (const window of authorizationWindows) {
+      if (!window.isDestroyed()) window.close();
+    }
+  };
+  const onPairingChanged = (current: MemoryStoreSchema, previous: MemoryStoreSchema) => {
+    if (previous.companionServerAuthWindowEnabled && !current.companionServerAuthWindowEnabled) endPairing();
+  };
+  memoryStore.onStateChanged(onPairingChanged);
+  fastify.addHook("preClose", async () => {
+    memoryStore.removeOnStateChanged(onPairingChanged);
+    endPairing();
+  });
+
   const requirePlayer = () => {
     const ytmView = options.getYtmView();
     if (!ytmView || ytmView.webContents.isDestroyed() || ytmView.webContents.isCrashed()) throw new YouTubeMusicUnavailableError();
@@ -262,7 +289,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       }
     },
     async (request, response) => {
-      const companionServerAuthWindowEnabled = options.getMemoryStore().get("companionServerAuthWindowEnabled") ?? false;
+      const companionServerAuthWindowEnabled = memoryStore.get("companionServerAuthWindowEnabled") === true;
 
       // API Users: The user has companion server authorization disabled, show a feedback error accordingly
       if (!companionServerAuthWindowEnabled) {
@@ -291,7 +318,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       }
     },
     async (request, response) => {
-      const companionServerAuthWindowEnabled = options.getMemoryStore().get("companionServerAuthWindowEnabled") ?? false;
+      const companionServerAuthWindowEnabled = memoryStore.get("companionServerAuthWindowEnabled") === true;
 
       // There's too many authorization windows open and we have to reject this request for now (this is unlikely to occur but this prevents malicious use of spamming auth windows)
       // API Users: Show a friendly feedback that too many applications are trying to authorize at the same time
@@ -311,6 +338,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       }
 
       const requestId = crypto.randomUUID();
+      const session = pairingSession;
 
       let authorizationWindowClosed = false;
 
@@ -347,7 +375,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       });
 
       authorizationWindow.webContents.on("will-navigate", event => {
-        if (process.env.NODE_ENV === "development") if (event.url.startsWith("http://localhost")) return;
+        if (ALL_WINDOWS_VITE_DEV_SERVER_URL && URL.canParse(event.url) && new URL(event.url).origin === new URL(ALL_WINDOWS_VITE_DEV_SERVER_URL).origin) return;
 
         event.preventDefault();
       });
@@ -366,10 +394,10 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
         let promiseInterval: string | number | NodeJS.Timeout;
 
         const resultListener = (event: Electron.IpcMainEvent, authorized: boolean) => {
-          if (event.sender !== authorizationWindow.webContents) return;
+          if (event.sender !== authorizationWindow.webContents || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
 
           clearInterval(promiseInterval);
-          promiseResolve(authorized);
+          promiseResolve(authorized === true);
         };
 
         const closeListener = (event: Electron.IpcMainEvent) => {
@@ -394,8 +422,8 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
             }
           }, 250);
 
-          ipcMain.once(`companionAuthorization:result:${requestId}`, resultListener);
-          ipcMain.once(`companionWindow:close:${requestId}`, closeListener);
+          ipcMain.on(`companionAuthorization:result:${requestId}`, resultListener);
+          ipcMain.on(`companionWindow:close:${requestId}`, closeListener);
           authorizationWindow.once("closed", () => {
             authorizationWindowClosed = true;
             closeListener(null);
@@ -409,13 +437,13 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
         ipcMain.removeListener(`companionAuthorization:result:${requestId}`, resultListener);
         ipcMain.removeListener(`companionWindow:close:${requestId}`, closeListener);
 
-        if (authorized) {
+        if (authorized && session === pairingSession && !request.socket.destroyed && memoryStore.get("companionServerAuthWindowEnabled") === true) {
           const token = createAuthToken(options.getStore(), authData.appId, authData.appVersion, authData.appName);
 
           response.send({
             token
           });
-          options.getMemoryStore().set("companionServerAuthWindowEnabled", false);
+          memoryStore.set("companionServerAuthWindowEnabled", false);
         } else {
           throw new AuthorizationDeniedError();
         }
@@ -464,7 +492,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
           reject(new YouTubeMusicUnavailableError());
         };
         const listener = (event: Electron.IpcMainEvent, playlists: Playlist[]) => {
-          if (event.sender !== ytmView.webContents) return;
+          if (!isPlayerFrame(event, ytmView)) return;
           cleanup();
           resolve(playlists);
         };
@@ -560,7 +588,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
 
   const createPlaylistObservedListener = (event: Electron.IpcMainEvent, playlist: Playlist) => {
     const ytmView = options.getYtmView();
-    if (!ytmView || event.sender !== ytmView.webContents) return;
+    if (!isPlayerFrame(event, ytmView)) return;
 
     fastify.io.of("/api/v1/realtime").emit("playlist-created", playlist);
   };
@@ -568,7 +596,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
 
   const deletePlaylistObservedListener = (event: Electron.IpcMainEvent, playlistId: string) => {
     const ytmView = options.getYtmView();
-    if (!ytmView || event.sender !== ytmView.webContents) return;
+    if (!isPlayerFrame(event, ytmView)) return;
 
     fastify.io.of("/api/v1/realtime").emit("playlist-deleted", playlistId);
   };
@@ -580,5 +608,10 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
     ipcMain.off("ytmView:deletePlaylistObserved", deletePlaylistObservedListener);
   });
 };
+
+function isPlayerFrame(event: Electron.IpcMainEvent, view: WebContentsView | null) {
+  const frame = event.senderFrame;
+  return !!view && event.sender === view.webContents && !!frame && frame === event.sender.mainFrame && isMusicPage(frame.url);
+}
 
 export default CompanionServerAPIv1;

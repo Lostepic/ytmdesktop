@@ -21,10 +21,6 @@ export default class Store<TSchema> {
     return await ipcRenderer.invoke("settings:get", key);
   }
 
-  public reset(key: keyof TSchema) {
-    return ipcRenderer.send("settings:reset", key);
-  }
-
   public onDidAnyChange(callback: (newState: TSchema, oldState: TSchema) => void) {
     const listener = (_event: Electron.IpcRendererEvent, newState: TSchema, oldState: TSchema) => {
       callback(newState, oldState);

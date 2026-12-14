@@ -3,11 +3,11 @@
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import Store from "../../store-ipc/store";
-import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
+import { MemoryStoreSchema, SettingsSnapshot } from "~shared/store/schema";
 import { WindowsEventArguments } from "~shared/types";
 import MemoryStore from "../../store-ipc/memory-store";
 
-const store = new Store<StoreSchema>();
+const store = new Store<SettingsSnapshot>();
 const memoryStore = new MemoryStore<MemoryStoreSchema>();
 
 contextBridge.exposeInMainWorld("ytmd", {
@@ -16,21 +16,22 @@ contextBridge.exposeInMainWorld("ytmd", {
   isWindows: process.platform === "win32",
   memoryStore: {
     set: (key: string, value: unknown) => memoryStore.set(key, value),
-    get: async (key: keyof MemoryStoreSchema) => await memoryStore.get(key),
-    onStateChanged: (callback: (newState: MemoryStoreSchema, oldState: MemoryStoreSchema) => void) => memoryStore.onStateChanged(callback)
+    onStateChanged: memoryStore.onStateChanged.bind(memoryStore)
   },
   store: {
     set: (key: string, value: unknown) => store.set(key, value),
-    setMany: (values: { [TKey in keyof StoreSchema]?: StoreSchema[TKey] extends object ? Partial<StoreSchema[TKey]> : StoreSchema[TKey] }) =>
-      store.setMany(values),
-    get: async (key: keyof StoreSchema) => await store.get(key),
-    reset: (key: keyof StoreSchema) => store.reset(key),
-    onDidAnyChange: (callback: (newState: StoreSchema, oldState: StoreSchema) => void) => store.onDidAnyChange(callback)
+    setMany: store.setMany.bind(store),
+    get: (key: keyof SettingsSnapshot) => store.get(key),
+    onDidAnyChange: (callback: (newState: SettingsSnapshot, oldState: SettingsSnapshot) => void) => store.onDidAnyChange(callback)
   },
-  safeStorage: {
-    decryptString: async (value: string | null) => await ipcRenderer.invoke("safeStorage:decryptString", value),
-    encryptString: async (value: string) => await ipcRenderer.invoke("safeStorage:encryptString", value)
+  listCompanions: () => ipcRenderer.invoke("companions:list"),
+  revokeCompanion: (id: string) => ipcRenderer.invoke("companions:revoke", id),
+  onCompanionsChanged: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on("companions:changed", listener);
+    return () => ipcRenderer.removeListener("companions:changed", listener);
   },
+  setListenBrainzToken: (value: string | null) => ipcRenderer.invoke("listenBrainz:setToken", value),
   restartApplication: () => ipcRenderer.send("settingsWindow:restartapplication"),
   restartApplicationForUpdate: () => ipcRenderer.send("app:restartApplicationForUpdate"),
   minimizeWindow: () => ipcRenderer.send("settingsWindow:minimize"),
@@ -44,13 +45,7 @@ contextBridge.exposeInMainWorld("ytmd", {
   getAppVersion: async (): Promise<string> => await ipcRenderer.invoke("app:getVersion"),
   openRepository: () => ipcRenderer.send("app:openRepository"),
   checkForUpdates: () => ipcRenderer.send("app:checkForUpdates"),
-  handleCheckingForUpdate: (callback: (event: Electron.IpcRendererEvent) => void) => ipcRenderer.on("app:checkingForUpdate", callback),
-  handleUpdateAvailable: (callback: (event: Electron.IpcRendererEvent) => void) => ipcRenderer.on("app:updateAvailable", callback),
-  handleUpdateNotAvailable: (callback: (event: Electron.IpcRendererEvent) => void) => ipcRenderer.on("app:updateNotAvailable", callback),
-  handleUpdateError: (callback: (event: Electron.IpcRendererEvent) => void) => ipcRenderer.on("app:updateError", callback),
-  handleUpdateDownloaded: (callback: (event: Electron.IpcRendererEvent) => void) => ipcRenderer.on("app:updateDownloaded", callback),
-  isAppUpdateAvailable: async (): Promise<boolean> => await ipcRenderer.invoke("app:isUpdateAvailable"),
-  isAppUpdateDownloaded: async (): Promise<boolean> => await ipcRenderer.invoke("app:isUpdateDownloaded"),
+  openReleases: () => ipcRenderer.send("app:openReleases"),
   getTrueFilePath: (file: File) => webUtils.getPathForFile(file),
   listPlugins: async () => await ipcRenderer.invoke("plugins:list")
 });

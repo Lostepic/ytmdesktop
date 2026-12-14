@@ -48,7 +48,11 @@ if (!process.versions.electron) {
     shortcuts: { volumeDelta: 10 },
     appearance: { smallDisplayMode: true }
   };
-  ipcMain.handle("settings:get", (_event, key) => settings[key]);
+  const settingsRequests = [];
+  ipcMain.handle("settings:get", (_event, key) => {
+    settingsRequests.push(key);
+    return settings[key];
+  });
   ipcMain.handle("ytmView:getIntegrationScripts", () => ({}));
   let latestStoreState;
   ipcMain.on("ytmView:storeStateChanged", (_event, ...args) => {
@@ -110,12 +114,31 @@ if (!process.versions.electron) {
 
   app.whenReady().then(async () => {
     let mode = "direct";
-    session.defaultSession.protocol.handle("https", () => new Response(fixture(mode), { headers: { "content-type": "text/html" } }));
+    session.defaultSession.protocol.handle("https", request =>
+      new Response(new URL(request.url).origin === "https://music.youtube.com" ? fixture(mode) : "<!doctype html><title>Test document</title>", {
+        headers: { "content-type": "text/html" }
+      })
+    );
     const timeout = setTimeout(() => {
       console.error("Player regression test timed out");
       app.exit(1);
     }, 30000);
     try {
+      const guest = new BrowserWindow({ show: false, webPreferences: { preload: process.argv[2], sandbox: true, contextIsolation: true } });
+      for (const origin of ["https://accounts.google.com", "https://consent.youtube.com", "https://music.youtube.com:8443"]) {
+        const signInReady = origin.endsWith(".com") ? new Promise(resolve => ipcMain.once("ytmView:loaded", resolve)) : null;
+        await guest.loadURL(origin);
+        if (signInReady) await signInReady;
+        assert.equal(
+          await guest.webContents.executeJavaScript("!window.ytmd && !window.__YTMD_PLAYER__ && !window.PolymerFakeBaseClassWithoutHtml"),
+          true,
+          `No music bridge or player hooks on ${origin}`
+        );
+      }
+      guest.destroy();
+      assert.deepEqual(settingsRequests, [], "Sign-in and other non-music documents must not request app settings");
+      console.log("PASS: music bridge stays off consent, sign-in, and alternate-port documents");
+
       for (mode of ["direct", "inst", "polymerController"]) {
         const win = new BrowserWindow({
           show: false,
@@ -136,6 +159,33 @@ if (!process.versions.electron) {
         assert.deepEqual(await firstStoreUpdate, { items: [], automixItems: [] }, "Initial queue must reach the main process");
         assert.equal(await evaluate("getComputedStyle(document.querySelector('ytmusic-guide-renderer')).display"), "none");
         if (mode === "direct") {
+          const created = [];
+          const progress = [];
+          const videos = [];
+          ipcMain.on("ytmView:createPlaylistObserved", (_event, playlist) => created.push(playlist));
+          ipcMain.on("ytmView:videoProgressChanged", (_event, seconds) => progress.push(seconds));
+          ipcMain.on("ytmView:videoDataChanged", (_event, video) => videos.push(video));
+          const observed = new Promise(resolve => ipcMain.once("ytmView:deletePlaylistObserved", (_event, id) => resolve(id)));
+          await evaluate(`(() => {
+            window.ytmd.sendCreatePlaylistObservation({ id: 33, title: 'Invalid' });
+            window.ytmd.sendCreatePlaylistObservation({ id: 'PL_test', title: 'Test playlist', ignored: 'extra' });
+            window.ytmd.sendVideoProgress(-1);
+            window.ytmd.sendVideoProgress(NaN);
+            window.ytmd.sendVideoProgress(12.5);
+            window.ytmd.sendVideoData({ videoId: null });
+            window.ytmd.sendVideoData({ videoId: 'song', title: 'Test song', lengthSeconds: Infinity, ignored: 'extra', thumbnail: { thumbnails: [null, {url:'https://example.com/art.jpg',width:60,height:60}] } });
+            window.ytmd.sendDeletePlaylistObservation(null);
+            window.ytmd.sendDeletePlaylistObservation('PL_test');
+          })()`);
+          assert.equal(await observed, "PL_test");
+          assert.deepEqual(created, [{ id: "PL_test", title: "Test playlist" }]);
+          assert.deepEqual(progress, [12.5]);
+          assert.equal(videos.length, 1);
+          assert.equal(videos[0].videoId, "song");
+          assert.equal(videos[0].title, "Test song");
+          assert.equal(videos[0].lengthSeconds, "0");
+          assert.equal(Object.hasOwn(videos[0], "ignored"), false);
+          assert.deepEqual(videos[0].thumbnail.thumbnails, [{ url: "https://example.com/art.jpg", width: 60, height: 60 }]);
           const swipe = await evaluate(`(() => {
             const rail = document.querySelector('#fixture-rail');
             const card = document.querySelector('#fixture-card');

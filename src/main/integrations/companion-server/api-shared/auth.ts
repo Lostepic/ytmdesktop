@@ -3,12 +3,17 @@ import { safeStorage } from "electron";
 import Conf from "conf";
 import { FastifyReply, FastifyRequest, HookHandlerDoneFunction } from "fastify";
 import { StoreSchema } from "../../../../shared/store/schema";
-import { AuthToken } from "../../../../shared/integrations/companion-server/types";
+import type { AuthToken, CompanionSummary } from "../../../../shared/integrations/companion-server/types";
 
 const codeCount = 10_000;
 const codeLifetimeMs = 60_000;
 type Pairing = { appId: string; appVersion: string; appName: string };
 const temporaryCodeMap = new Map<string, { data: Pairing; expiresAt: number; timer: NodeJS.Timeout }>();
+
+export function clearTemporaryAuthCodes() {
+  for (const { timer } of temporaryCodeMap.values()) clearTimeout(timer);
+  temporaryCodeMap.clear();
+}
 
 function activePairing(code: string) {
   const entry = temporaryCodeMap.get(code);
@@ -44,18 +49,39 @@ export function getIsTemporaryAuthCodeValidAndRemove(appId: string, code: string
   return entry.data;
 }
 
-export function createAuthToken(store: Conf<StoreSchema>, appId: string, appVersion: string, appName: string) {
-  let authTokens: AuthToken[] = [];
+export function readStoredAuthTokens(encrypted: string | null): AuthToken[] {
+  if (encrypted == null || encrypted === "") return [];
   try {
-    authTokens = JSON.parse(safeStorage.decryptString(Buffer.from(store.get("integrations").companionServerAuthTokens, "hex")));
+    const decoded: unknown = JSON.parse(safeStorage.decryptString(Buffer.from(encrypted, "hex")));
+    if (Array.isArray(decoded) && decoded.every(entry => typeof entry?.token === "string" && typeof entry.id === "string")) return decoded;
   } catch {
-    /* authTokens will just be an empty array */
+    // Storage and JSON errors can include sensitive data. Never forward their details to the log.
   }
+  throw new Error("Companion authorizations could not be read");
+}
 
-  const currentTokenIndex = authTokens.findIndex(token => token.appId === appId);
-  if (currentTokenIndex > -1) {
-    authTokens.splice(currentTokenIndex, 1);
-  }
+function writeStoredAuthTokens(store: Conf<StoreSchema>, tokens: AuthToken[]) {
+  const encrypted = safeStorage.encryptString(JSON.stringify(tokens)).toString("hex");
+  store.set("integrations.companionServerAuthTokens", encrypted);
+}
+
+export function listCompanions(store: Conf<StoreSchema>): CompanionSummary[] {
+  const tokens = readStoredAuthTokens(store.get("integrations").companionServerAuthTokens);
+  return tokens.map(({ id, appId, appName, appVersion }) => ({ id, appId, appName, appVersion }));
+}
+
+export function revokeCompanion(store: Conf<StoreSchema>, id: string): boolean {
+  // A connector may have paired again since Settings opened. Only remove the exact pairing shown.
+  const tokens = readStoredAuthTokens(store.get("integrations").companionServerAuthTokens);
+  const remaining = tokens.filter(token => token.id !== id);
+  if (remaining.length === tokens.length) return false;
+  writeStoredAuthTokens(store, remaining);
+  return true;
+}
+
+export function createAuthToken(store: Conf<StoreSchema>, appId: string, appVersion: string, appName: string) {
+  // Never replace existing pairings with a new list if encrypted storage is temporarily unavailable.
+  const authTokens = readStoredAuthTokens(store.get("integrations").companionServerAuthTokens).filter(token => token.appId !== appId);
 
   const token = crypto.randomBytes(256).toString("hex");
   const tokenId = crypto.randomUUID();
@@ -70,7 +96,7 @@ export function createAuthToken(store: Conf<StoreSchema>, appId: string, appVers
     }
   });
 
-  store.set("integrations.companionServerAuthTokens", safeStorage.encryptString(JSON.stringify(authTokens)).toString("hex"));
+  writeStoredAuthTokens(store, authTokens);
 
   return token;
 }
@@ -78,31 +104,29 @@ export function createAuthToken(store: Conf<StoreSchema>, appId: string, appVers
 // Decrypting and parsing the token list is comparatively expensive and used to run for every request.
 // The decoded list is kept until the encrypted value in the store changes.
 let cachedEncryptedTokens: string | null = null;
-let cachedTokenIds = new Map<string, string>();
+const cachedTokenIds = new Map<string, string>();
+
+export function clearAuthTokenCache() {
+  cachedEncryptedTokens = null;
+  cachedTokenIds.clear();
+}
 
 function getTokenIds(store: Conf<StoreSchema>): Map<string, string> {
   const encryptedTokens = store.get("integrations")?.companionServerAuthTokens;
   if (typeof encryptedTokens !== "string" || !encryptedTokens) {
-    cachedEncryptedTokens = null;
-    cachedTokenIds = new Map();
+    clearAuthTokenCache();
     return cachedTokenIds;
   }
   if (encryptedTokens === cachedEncryptedTokens) return cachedTokenIds;
 
-  const tokenIds = new Map<string, string>();
+  clearAuthTokenCache();
   try {
-    const authTokens: unknown = JSON.parse(safeStorage.decryptString(Buffer.from(encryptedTokens, "hex")));
-    if (Array.isArray(authTokens)) {
-      for (const authSession of authTokens as Partial<AuthToken>[]) {
-        if (typeof authSession?.token === "string" && typeof authSession.id === "string") tokenIds.set(authSession.token, authSession.id);
-      }
-    }
+    for (const entry of readStoredAuthTokens(encryptedTokens)) cachedTokenIds.set(entry.token, entry.id);
+    cachedEncryptedTokens = encryptedTokens;
   } catch {
-    /* tokenIds will just be empty */
+    // Fail closed, but let the next request retry the same ciphertext after storage recovers.
   }
-  cachedEncryptedTokens = encryptedTokens;
-  cachedTokenIds = tokenIds;
-  return tokenIds;
+  return cachedTokenIds;
 }
 
 export function isAuthValid(store: Conf<StoreSchema>, authToken: unknown): [boolean, string] {

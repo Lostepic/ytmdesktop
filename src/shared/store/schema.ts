@@ -86,6 +86,12 @@ export type StoreSchema = {
   };
 };
 
+export type SettingsSnapshot = Pick<StoreSchema, "general" | "appearance" | "playback" | "shortcuts"> & {
+  integrations: Omit<StoreSchema["integrations"], "companionServerAuthTokens" | "listenBrainzToken"> & { hasListenBrainzToken: boolean };
+};
+
+export type UpdateState = "disabled" | "idle" | "checking" | "current" | "downloading" | "ready" | "restarting" | "error";
+
 export type MemoryStoreSchema = {
   equalizerStatus: EqualizerStatus;
   discordPresenceConnectionFailed: boolean;
@@ -101,12 +107,10 @@ export type MemoryStoreSchema = {
   shortcutsNavigateForwardRegisterFailed: boolean;
   companionServerAuthWindowEnabled: boolean;
   safeStorageAvailable: boolean;
-  autoUpdaterDisabled: boolean;
+  updateState: UpdateState;
   ytmViewLoadTimedout: boolean;
   ytmViewLoading: boolean;
   ytmViewLoadingError: boolean;
   ytmViewLoadingStatus: string;
   ytmViewUnresponsive: boolean;
-  appUpdateAvailable: boolean;
-  appUpdateDownloaded: boolean;
 };

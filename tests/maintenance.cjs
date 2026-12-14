@@ -5,7 +5,7 @@ const esbuild = require("esbuild");
 
 let now = 1000;
 const requests = [];
-async function load(relative, fetchOverride) {
+async function load(relative, fetchOverride, overrides = {}) {
   const { outputFiles } = await esbuild.build({
     entryPoints: [path.join(__dirname, "../src/main", relative)],
     bundle: true,
@@ -20,6 +20,7 @@ async function load(relative, fetchOverride) {
     exports: module.exports,
     console,
     Buffer,
+    URL,
     URLSearchParams,
     AbortController,
     AbortSignal,
@@ -38,7 +39,8 @@ async function load(relative, fetchOverride) {
       (async (_url, options) => {
         requests.push(Object.fromEntries(options.body));
         return { ok: true, json: async () => ({}) };
-      })
+      }),
+    ...overrides
   });
   return module.exports;
 }
@@ -55,6 +57,134 @@ function state(progress, overrides = {}) {
 }
 
 (async () => {
+  const { isMusicPage, musicNavigation, externalMusicLink, musicSettings, redactDiagnosticURLs } = await load("music-access.ts");
+  for (const url of ["https://accounts.google.com/ServiceLogin", "https://accounts.google.co.uk/", "https://consent.youtube.com/"]) {
+    assert.ok(musicNavigation(url));
+    assert.equal(isMusicPage(url), false);
+  }
+  for (const url of ["http://music.youtube.com/", "https://music.youtube.com:444/", "https://user@music.youtube.com/", "https://music.youtube.com.invalid/", "file:///example", "invalid"]) {
+    assert.equal(musicNavigation(url), null);
+    assert.equal(externalMusicLink(url), null);
+    assert.equal(isMusicPage(url), false);
+  }
+  assert.ok(isMusicPage("https://music.youtube.com/watch?v=example"));
+  assert.equal(externalMusicLink("https://www.youtube.com/redirect"), null);
+  assert.equal(externalMusicLink("https://www.youtube.com/redirect/?q=example"), null);
+  assert.equal(externalMusicLink("https://music.youtube.com/watch?v=example"), "https://music.youtube.com/watch?v=example");
+  assert.equal(externalMusicLink("https://support.google.com/youtube"), "https://support.google.com/youtube");
+  const diagnostic = redactDiagnosticURLs(
+    "ERR_ABORTED: https://accounts.google.com/signin?session=private\nHTTPS://music.youtube.com/search?q=private\nytmd://play/private file:///private/log\n    at main:11"
+  );
+  assert.ok(!diagnostic.includes("private"));
+  assert.ok(diagnostic.includes("ERR_ABORTED"));
+  assert.ok(diagnostic.endsWith("at main:11"));
+  const shared = musicSettings({
+    state: { windowBounds: "private" }, appearance: { customCSSPath: "private" },
+    integrations: { companionServerAuthTokens: "private" }, shortcuts: { playPause: "private", volumeDelta: 7 }, playback: {}
+  });
+  assert.equal(shared.shortcuts.volumeDelta, 7);
+  assert.ok(!JSON.stringify(shared).includes("private"));
+  const { settingsSnapshot, mergeSettings, individualSettings } = await load("settings-access.ts");
+  const current = {
+    state: { lastUrl: "private" }, general: {}, appearance: {}, playback: {}, shortcuts: {},
+    integrations: { companionServerEnabled: true, companionServerAuthTokens: "private-list", listenBrainzToken: "private-token" }
+  };
+  const visible = settingsSnapshot(current);
+  assert.ok(!JSON.stringify(visible).includes("private"));
+  assert.equal(visible.integrations.hasListenBrainzToken, true);
+  assert.equal(individualSettings.has("integrations.companionServerAuthTokens"), false);
+  assert.equal(individualSettings.has("integrations.listenBrainzToken"), false);
+  const change = mergeSettings(current, current, {
+    state: { lastUrl: "override" },
+    integrations: { companionServerEnabled: false, companionServerAuthTokens: "stale", listenBrainzToken: null, hasListenBrainzToken: false }
+  });
+  assert.deepEqual(Object.keys(change), ["integrations"]);
+  assert.deepEqual({ ...change.integrations }, { ...current.integrations, companionServerEnabled: false });
+  console.log("PASS: Settings snapshots omit secrets; stale writes preserve new credentials");
+  console.log("PASS: strict navigation, external links and limited player settings");
+
+  const deadlines = new Map();
+  const clock = {
+    setTimeout: (fn, delay) => { deadlines.set(fn, delay); return fn; },
+    clearTimeout: fn => deadlines.delete(fn)
+  };
+  const { default: MemoryStore, expirePairing } = await load("memory-store/index.ts", undefined, clock);
+  const permissions = new MemoryStore();
+  expirePairing(permissions);
+  const pairing = "companionServerAuthWindowEnabled";
+  permissions.set(pairing, true);
+  const [first] = deadlines.keys();
+  assert.equal(deadlines.get(first), 300000);
+  permissions.set("ytmViewLoading", true);
+  assert.equal(deadlines.size, 1);
+  assert.ok(deadlines.has(first));
+  permissions.set(pairing, false);
+  assert.equal(deadlines.size, 0);
+  permissions.set(pairing, true);
+  const [second] = deadlines.keys();
+  assert.notEqual(second, first);
+  second();
+  assert.equal(permissions.get(pairing), false);
+  assert.equal(deadlines.size, 0);
+  console.log("PASS: pairing starts and expires independently of persistent settings");
+
+  const { createUpdater } = await load("updates.ts", undefined, clock);
+  const updater = new (require("node:events").EventEmitter)();
+  let checks = 0, restarts = 0, installed = true;
+  const events = [];
+  updater.setFeedURL = opts => assert.equal(opts.url, "https://example.org/feed");
+  updater.checkForUpdates = () => checks++;
+  updater.quitAndInstall = () => restarts++;
+  const update = createUpdater(updater, "https://example.org/feed", () => installed, true, state => events.push(state));
+  update.check();
+  update.check();
+  assert.equal(checks, 0);
+  assert.equal(deadlines.size, 1);
+  const [check] = deadlines.keys();
+  assert.equal(deadlines.get(check), 10000);
+  now += 10000;
+  check();
+  updater.emit("update-available");
+  update.restart();
+  update.check();
+  assert.equal(restarts, 0);
+  assert.equal(checks, 1);
+  updater.emit("error", new Error("download failed"));
+  assert.equal(events.at(-1), "error");
+  installed = false;
+  update.check();
+  assert.equal(checks, 1);
+  assert.equal(events.at(-1), "error");
+  installed = true;
+  update.check();
+  assert.equal(checks, 2);
+  updater.emit("update-not-available");
+  assert.equal(events.at(-1), "current");
+  update.check();
+  assert.equal(checks, 3);
+  updater.emit("update-downloaded");
+  assert.equal(events.at(-1), "ready");
+  installed = false;
+  update.restart();
+  assert.equal(events.at(-1), "error");
+  assert.equal(restarts, 0);
+  installed = true;
+  update.check();
+  updater.emit("update-downloaded");
+  updater.quitAndInstall = () => { throw new Error("Cannot restart"); };
+  update.restart();
+  assert.equal(events.at(-1), "error");
+  updater.quitAndInstall = () => restarts++;
+  update.check();
+  updater.emit("update-downloaded");
+  update.restart();
+  update.restart();
+  update.check();
+  assert.equal(events.at(-1), "restarting");
+  assert.equal(checks, 5);
+  assert.equal(restarts, 1);
+  console.log("PASS: first-run lock, duplicate checks, download retries, and explicit restart only");
+
   const { default: playerStore } = await load("player-state-store/index.ts");
   const queue = { items: [{ playlistPanelVideoRenderer: { videoId: "song", selected: true } }], repeatMode: "NONE" };
   playerStore.updateFromStore(queue, "LIKE", 20, false, false);
@@ -187,6 +317,92 @@ function state(progress, overrides = {}) {
   await oldLookup;
   assert.equal(sponsor.segments[0].UUID, "new-segment");
   console.log("PASS: late SponsorBlock responses cannot replace the current track's segments");
+
+  {
+    const fs = require("node:fs/promises");
+    const { listPluginManifests } = await load("plugin-manifests.ts");
+    const fixture = await fs.mkdtemp(path.join(require("node:os").tmpdir(), "ytmd-manifests-"));
+    try {
+      const directory = path.join(fixture, "plugins");
+      assert.equal((await listPluginManifests(directory)).length, 0);
+      const manifest = { id: "test.player", name: "Test player", permissions: ["player.read"] };
+      const write = (name, data) => fs.writeFile(path.join(directory, name), typeof data === "string" ? data : JSON.stringify(data));
+      await write("valid.json", { ...manifest, name: " Test player ", permissions: ["player.read", "player.read"], ignored: "not exposed" });
+      await write("broken.json", "{");
+      await write("large.json", JSON.stringify({ ...manifest, id: "large" }) + " ".repeat(65536));
+      await write("ignored.txt", { ...manifest, id: "text" });
+      await fs.mkdir(path.join(directory, "folder.json"));
+      for (const [i, change] of [
+        { id: "duplicate" }, { id: "duplicate" }, { id: "__proto__" }, { id: "constructor" },
+        { id: "toString" }, { id: "prototype" }, { id: "../invalid" }, { id: 42 },
+        { id: "empty", name: " " }, { id: "control", name: "a\nb" }, { id: "invalid", name: {} },
+        { id: "unknown", permissions: ["player.read", "unknown"] }, { id: "nonstring", permissions: [true] }
+      ].entries()) await write(`reject-${i}.json`, { ...manifest, ...change });
+      const outside = path.join(fixture, "outside.json");
+      await fs.writeFile(outside, JSON.stringify({ ...manifest, id: "outside" }));
+      assert.equal((await listPluginManifests(outside)).length, 0, "A blocked directory must not fail Settings");
+      try {
+        const linkedFolder = path.join(fixture, "linked-folder");
+        await fs.symlink(directory, linkedFolder, process.platform === "win32" ? "junction" : "dir");
+        assert.equal((await listPluginManifests(linkedFolder)).length, 0, "A linked plugins directory must not be followed");
+        await fs.symlink(outside, path.join(directory, "linked.json"), "file");
+      } catch (error) {
+        // Windows can disallow creating links without developer privileges.
+        if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+      }
+      assert.deepEqual(JSON.parse(JSON.stringify(await listPluginManifests(directory))), [manifest]);
+    } finally {
+      await fs.rm(fixture, { recursive: true, force: true });
+    }
+    console.log("PASS: limited declarative plugin discovery, invalid files and duplicate grants");
+  }
+
+  {
+    // Exercise the actual shortcut callbacks without launching Electron or registering OS hotkeys.
+    const ts = require("typescript");
+    const text = await require("node:fs/promises").readFile(path.join(__dirname, "../src/main/application.ts"), "utf8");
+    const source = ts.createSourceFile("application.ts", text, ts.ScriptTarget.Latest);
+    const fn = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "registerShortcuts");
+    const shortcuts = { playPause: "A", next: "A", previous: "invalid", shuffle: "reserved" };
+    const callbacks = new Map(), failures = new Map(), sent = [];
+    const context = {
+      store: { get: () => shortcuts }, memoryStore: failures, log: { info() {} }, isMusicPage, ytmView: null,
+      globalShortcut: {
+        unregisterAll: () => callbacks.clear(),
+        register(key, callback) {
+          if (key === "invalid") throw new Error("Invalid accelerator");
+          if (key === "reserved") return false;
+          callbacks.set(key, callback);
+          return true;
+        }
+      }
+    };
+    const register = vm.runInNewContext(ts.transpile(fn.getText(source), { target: ts.ScriptTarget.ES2022 }) + "\nregisterShortcuts", context);
+    register();
+    assert.deepEqual([...failures].filter(([, failed]) => failed).map(([key]) => key), [
+      "shortcutsNextRegisterFailed", "shortcutsPreviousRegisterFailed", "shortcutsShuffleRegisterFailed"
+    ]);
+    callbacks.get("A")();
+    context.ytmView = { webContents: { isDestroyed: () => true } };
+    callbacks.get("A")();
+    context.ytmView = { webContents: { isDestroyed: () => false, getURL: () => "https://accounts.google.com/" } };
+    callbacks.get("A")();
+    context.ytmView = { webContents: {
+      isDestroyed: () => false, getURL: () => "https://music.youtube.com/", send: (...args) => sent.push(args),
+      navigationHistory: { canGoBack: () => true, goBack: () => sent.push("back"), canGoForward: () => false }
+    } };
+    callbacks.get("A")();
+    Object.assign(shortcuts, {
+      playPause: "", next: "N", previous: "P", thumbsUp: "U", thumbsDown: "D",
+      volumeUp: "I", volumeDown: "J", shuffle: "S", navigateBack: "B", navigateForward: "F"
+    });
+    register();
+    assert.ok(!callbacks.has("A") && ![...failures.values()].some(Boolean));
+    for (const key of ["N", "P", "U", "D", "I", "J", "S", "B", "F"]) callbacks.get(key)();
+    const commands = ["playPause", "next", "previous", "toggleLike", "toggleDislike", "volumeUp", "volumeDown", "shuffle"];
+    assert.deepEqual(sent, [...commands.map(cmd => ["remoteControl:execute", cmd]), "back"]);
+    console.log("PASS: shortcut conflicts, invalid bindings, registration resets and live player commands");
+  }
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

@@ -25,11 +25,19 @@ const windowsCertificate = process.env.WINDOWS_CERTIFICATE_FILE
     }
   : undefined;
 
+// electron-winstaller forwards additionalFiles to the NuGet template as metadata.
+const windowsInstaller = {
+  iconUrl: "https://raw.githubusercontent.com/Lostepic/ytmdesktop/main/src/assets/icons/ytmd.ico",
+  additionalFiles: ["LICENSES.chromium.html", "version"].map(src => ({ src, target: `lib\\net45\\${src}` })),
+  ...windowsCertificate
+};
+
 const config: ForgeConfig = {
   packagerConfig: {
     executableName: "youtube-music-desktop-app",
     icon: "./src/assets/icons/ytmd",
     extraResource: [
+      "./LICENSE",
       "./src/assets/icons/ytmd.ico",
       "./src/assets/icons/trayTemplate.png",
       "./src/assets/icons/trayTemplate@2x.png",
@@ -54,10 +62,7 @@ const config: ForgeConfig = {
   },
   rebuildConfig: {},
   makers: [
-    new MakerSquirrel({
-      iconUrl: "https://raw.githubusercontent.com/Lostepic/ytmdesktop/main/src/assets/icons/ytmd.ico",
-      ...windowsCertificate
-    }),
+    new MakerSquirrel(windowsInstaller),
     new MakerZIP({}, ["darwin"]),
     new MakerRpm({
       options: {
@@ -74,17 +79,6 @@ const config: ForgeConfig = {
         icon: "./src/assets/icons/ytmd.png"
       }
     })
-  ],
-  publishers: [
-    {
-      name: "@electron-forge/publisher-github",
-      config: {
-        repository: {
-          owner: "Lostepic",
-          name: "ytmdesktop"
-        }
-      }
-    }
   ],
   plugins: [
     new VitePlugin({

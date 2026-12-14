@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { EQUALIZER_FREQUENCIES, EQUALIZER_PRESETS, EqualizerStatus, normalizeEqualizerSettings } from "~shared/audio";
+import { EQUALIZER_FREQUENCIES, EQUALIZER_PRESETS, normalizeEqualizerSettings } from "~shared/audio";
+import { useMemoryState } from "../../memory-state";
 import KeybindInput from "../../components/KeybindInput.vue";
 import YTMDSetting from "../../components/YTMDSetting.vue";
 import { ThemePreset, TrayIconStyle } from "~shared/store/schema";
-import { AuthToken } from "~shared/integrations/companion-server/types";
+import type { CompanionSummary } from "~shared/integrations/companion-server/types";
 import logo from "~assets/icons/ytmd.png";
 
 declare const YTMD_GIT_COMMIT_HASH: string;
@@ -16,31 +17,26 @@ const ytmdBranch = YTMD_GIT_BRANCH;
 const isDarwin = window.ytmd.isDarwin;
 const isLinux = window.ytmd.isLinux;
 const store = window.ytmd.store;
-const memoryStore = window.ytmd.memoryStore;
-const safeStorage = window.ytmd.safeStorage;
+const memory = useMemoryState();
+const safeStorageAvailable = computed(() => memory.safeStorageAvailable ?? false);
+const updateState = computed(() => memory.updateState);
+const busyUpdates = {
+  checking: "Checking for updates…",
+  downloading: "Downloading update…",
+  restarting: "Restarting to install…"
+};
+const updateProgress = computed(() => {
+  const state = updateState.value;
+  return state === "checking" || state === "downloading" || state === "restarting" ? busyUpdates[state] : "";
+});
 
-const [
-  ytmdVersion,
-  initialUpdateAvailable,
-  initialUpdateDownloaded,
-  initialSafeStorageAvailable,
-  general,
-  appearance,
-  playback,
-  integrations,
-  shortcuts,
-  initialEqualizerStatus
-] = await Promise.all([
+const [ytmdVersion, general, appearance, playback, integrations, shortcuts] = await Promise.all([
   window.ytmd.getAppVersion(),
-  window.ytmd.isAppUpdateAvailable(),
-  window.ytmd.isAppUpdateDownloaded(),
-  memoryStore.get("safeStorageAvailable") as Promise<boolean>,
   store.get("general"),
   store.get("appearance"),
   store.get("playback"),
   store.get("integrations"),
-  store.get("shortcuts"),
-  memoryStore.get("equalizerStatus")
+  store.get("shortcuts")
 ]);
 
 const currentTab = ref(1);
@@ -54,24 +50,6 @@ const tabMeta: Record<number, { title: string; description: string }> = {
   99: { title: "About", description: "Version details and application updates." }
 };
 const requiresRestart = ref(false);
-const checkingForUpdate = ref(false);
-const updateAvailable = ref(initialUpdateAvailable);
-const updateNotAvailable = ref(false);
-const updateError = ref(false);
-const updateDownloaded = ref(initialUpdateDownloaded);
-
-const safeStorageAvailable = ref<boolean>(initialSafeStorageAvailable);
-
-function parseAuthTokens(value: string | null): AuthToken[] {
-  if (!value) return [];
-  try {
-    const tokens: unknown = JSON.parse(value);
-    return Array.isArray(tokens) ? (tokens as AuthToken[]) : [];
-  } catch {
-    return [];
-  }
-}
-
 const disableHardwareAcceleration = ref<boolean>(general.disableHardwareAcceleration);
 const hideToTrayOnClose = ref<boolean>(general.hideToTrayOnClose);
 const showNotificationOnSongChange = ref<boolean>(general.showNotificationOnSongChange);
@@ -102,7 +80,6 @@ const enableSpeakerFill = ref<boolean>(playback.enableSpeakerFill);
 const progressInTaskbar = ref<boolean>(playback.progressInTaskbar);
 const ratioVolume = ref<boolean>(playback.ratioVolume);
 const equalizer = ref(normalizeEqualizerSettings(playback.equalizer));
-const equalizerStatus = ref<EqualizerStatus | null>(initialEqualizerStatus || null);
 const equalizerPreset = computed(
   () => Object.keys(EQUALIZER_PRESETS).find(name => EQUALIZER_PRESETS[name].every((gain, i) => gain === equalizer.value.gains[i])) ?? "Custom"
 );
@@ -122,7 +99,8 @@ function resetEqualizer() {
 }
 
 const companionServerEnabled = ref<boolean>(integrations.companionServerEnabled);
-const companionServerAuthTokens = ref<AuthToken[]>([]);
+const companions = ref<CompanionSummary[]>([]);
+const companionError = ref("");
 const companionServerCORSWildcardEnabled = ref<boolean>(integrations.companionServerCORSWildcardEnabled);
 const discordPresenceEnabled = ref<boolean>(integrations.discordPresenceEnabled);
 const discordShowPlaybackButton = ref<boolean>(integrations.discordShowPlaybackButton ?? true);
@@ -133,6 +111,9 @@ const sponsorBlockSkipOutros = ref<boolean>(integrations.sponsorBlockSkipOutros 
 const nowPlayingExportEnabled = ref<boolean>(integrations.nowPlayingExportEnabled ?? false);
 const listenBrainzEnabled = ref<boolean>(integrations.listenBrainzEnabled ?? false);
 const listenBrainzToken = ref("");
+const hasListenBrainzToken = ref(!!integrations.hasListenBrainzToken);
+const savingToken = ref(false);
+const tokenSaveFailed = ref(false);
 const pluginManagerEnabled = ref<boolean>(integrations.pluginManagerEnabled ?? false);
 const localTelemetryEnabled = ref<boolean>(integrations.localTelemetryEnabled ?? false);
 const plugins = ref<Array<{ id: string; name: string; permissions: string[] }>>([]);
@@ -150,7 +131,7 @@ const shortcutShuffle = ref<string>(shortcuts.shuffle ?? "");
 const shortcutNavigateBack = ref<string>(shortcuts.navigateBack ?? "");
 const shortcutNavigateForward = ref<string>(shortcuts.navigateForward ?? "");
 
-store.onDidAnyChange(async newState => {
+store.onDidAnyChange(newState => {
   disableHardwareAcceleration.value = newState.general.disableHardwareAcceleration;
   hideToTrayOnClose.value = newState.general.hideToTrayOnClose;
   showNotificationOnSongChange.value = newState.general.showNotificationOnSongChange;
@@ -175,7 +156,7 @@ store.onDidAnyChange(async newState => {
   equalizer.value = normalizeEqualizerSettings(newState.playback.equalizer);
 
   companionServerEnabled.value = newState.integrations.companionServerEnabled;
-  if (currentTab.value === 4) await refreshCompanionTokens(newState.integrations.companionServerAuthTokens);
+  hasListenBrainzToken.value = newState.integrations.hasListenBrainzToken;
   companionServerCORSWildcardEnabled.value = newState.integrations.companionServerCORSWildcardEnabled;
   discordPresenceEnabled.value = newState.integrations.discordPresenceEnabled;
   discordShowPlaybackButton.value = newState.integrations.discordShowPlaybackButton ?? true;
@@ -202,48 +183,10 @@ store.onDidAnyChange(async newState => {
   shortcutNavigateForward.value = newState.shortcuts.navigateForward ?? "";
 });
 
-const discordPresenceConnectionFailed = ref<boolean>(await memoryStore.get("discordPresenceConnectionFailed"));
-
-const shortcutsPlayPauseRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsPlayPauseRegisterFailed"));
-const shortcutsNextRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsNextRegisterFailed"));
-const shortcutsPreviousRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsPreviousRegisterFailed"));
-const shortcutsThumbsUpRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsThumbsUpRegisterFailed"));
-const shortcutsThumbsDownRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsThumbsDownRegisterFailed"));
-const shortcutsVolumeUpRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsVolumeUpRegisterFailed"));
-const shortcutsVolumeDownRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsVolumeDownRegisterFailed"));
-const shortcutsShuffleRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsShuffleRegisterFailed"));
-const shortcutsNavigateBackRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsNavigateBackRegisterFailed"));
-const shortcutsNavigateForwardRegisterFailed = ref<boolean>(await memoryStore.get("shortcutsNavigateForwardRegisterFailed"));
-
-const companionServerAuthWindowEnabled = ref<boolean>(await memoryStore.get("companionServerAuthWindowEnabled"));
-
-const autoUpdaterDisabled = ref<boolean>(await memoryStore.get("autoUpdaterDisabled"));
-
-memoryStore.onStateChanged(newState => {
-  equalizerStatus.value = newState.equalizerStatus ?? null;
-  discordPresenceConnectionFailed.value = newState.discordPresenceConnectionFailed;
-
-  shortcutsPlayPauseRegisterFailed.value = newState.shortcutsPlayPauseRegisterFailed;
-  shortcutsNextRegisterFailed.value = newState.shortcutsNextRegisterFailed;
-  shortcutsPreviousRegisterFailed.value = newState.shortcutsPreviousRegisterFailed;
-  shortcutsThumbsUpRegisterFailed.value = newState.shortcutsThumbsUpRegisterFailed;
-  shortcutsThumbsDownRegisterFailed.value = newState.shortcutsThumbsDownRegisterFailed;
-  shortcutsVolumeUpRegisterFailed.value = newState.shortcutsVolumeUpRegisterFailed;
-  shortcutsVolumeDownRegisterFailed.value = newState.shortcutsVolumeDownRegisterFailed;
-  shortcutsShuffleRegisterFailed.value = newState.shortcutsShuffleRegisterFailed;
-  shortcutsNavigateBackRegisterFailed.value = newState.shortcutsNavigateBackRegisterFailed;
-  shortcutsNavigateForwardRegisterFailed.value = newState.shortcutsNavigateForwardRegisterFailed;
-
-  companionServerAuthWindowEnabled.value = newState.companionServerAuthWindowEnabled;
-
-  safeStorageAvailable.value = newState.safeStorageAvailable;
-
-  autoUpdaterDisabled.value = newState.autoUpdaterDisabled;
+const companionServerAuthWindowEnabled = computed({
+  get: () => memory.companionServerAuthWindowEnabled ?? false,
+  set: value => window.ytmd.memoryStore.set("companionServerAuthWindowEnabled", value)
 });
-
-async function memorySettingsChanged() {
-  memoryStore.set("companionServerAuthWindowEnabled", companionServerAuthWindowEnabled.value);
-}
 
 async function settingsChanged() {
   store.setMany({
@@ -302,17 +245,20 @@ async function settingsChanged() {
   });
 }
 
-async function saveListenBrainzToken() {
-  const encrypted = listenBrainzToken.value.trim() ? await safeStorage.encryptString(listenBrainzToken.value.trim()) : null;
-  store.set("integrations.listenBrainzToken", encrypted);
-}
-
-async function loadListenBrainzToken() {
-  if (!safeStorageAvailable.value || !integrations.listenBrainzToken) return;
+async function saveListenBrainzToken(value: string | null) {
+  if (savingToken.value || !safeStorageAvailable.value || value === "") return;
+  savingToken.value = true;
   try {
-    listenBrainzToken.value = await safeStorage.decryptString(integrations.listenBrainzToken);
+    const saved = await window.ytmd.setListenBrainzToken(value);
+    tokenSaveFailed.value = !saved;
+    if (saved) {
+      listenBrainzToken.value = "";
+      hasListenBrainzToken.value = value !== null;
+    }
   } catch {
-    listenBrainzToken.value = "";
+    tokenSaveFailed.value = true;
+  } finally {
+    savingToken.value = false;
   }
 }
 
@@ -323,8 +269,6 @@ watch(settingsSearch, async query => {
     setting.style.display = !normalized || setting.textContent?.toLowerCase().includes(normalized) ? "" : "none";
   });
 });
-
-await loadListenBrainzToken();
 
 async function settingChangedRequiresRestart() {
   requiresRestart.value = true;
@@ -351,38 +295,43 @@ async function restartDiscordPresence() {
   await settingsChanged();
 }
 
-async function deleteCompanionAuthToken(appId: string) {
-  const index = companionServerAuthTokens.value.findIndex(token => token.appId === appId);
-  if (index > -1) {
-    companionServerAuthTokens.value.splice(index, 1);
+async function deleteCompanionAuthToken(id: string) {
+  try {
+    // A newer pairing could have replaced this entry while Settings was open.
+    if (!(await window.ytmd.revokeCompanion(id))) await refreshCompanions();
+  } catch {
+    companionError.value = "Could not remove this pairing. Try again.";
   }
-
-  if (safeStorageAvailable.value)
-    store.set("integrations.companionServerAuthTokens", await safeStorage.encryptString(JSON.stringify(companionServerAuthTokens.value)));
 }
 
 function removeCustomCSSPath() {
   store.set("appearance.customCSSPath", null);
 }
 
-async function refreshCompanionTokens(encryptedTokens = integrations.companionServerAuthTokens) {
-  if (!safeStorageAvailable.value || !encryptedTokens) {
-    companionServerAuthTokens.value = [];
-    return;
-  }
-
+let companionRequest = 0;
+async function refreshCompanions() {
+  const request = ++companionRequest;
   try {
-    companionServerAuthTokens.value = parseAuthTokens(await safeStorage.decryptString(encryptedTokens));
-  } catch (error) {
-    console.warn("Authorized companion data is unavailable", error);
-    companionServerAuthTokens.value = [];
+    const devices = safeStorageAvailable.value && companionServerEnabled.value ? await window.ytmd.listCompanions() : [];
+    if (request !== companionRequest) return;
+    companions.value = devices;
+    companionError.value = "";
+  } catch {
+    if (request === companionRequest) companionError.value = "Could not read saved pairings. Reopen Integrations to retry.";
   }
 }
+
+window.ytmd.onCompanionsChanged(() => {
+  if (currentTab.value === 4) void refreshCompanions();
+});
+watch([companionServerEnabled, safeStorageAvailable], () => {
+  if (currentTab.value === 4) void refreshCompanions();
+});
 
 async function changeTab(newTab: number) {
   currentTab.value = newTab;
   if (newTab === 4) {
-    await refreshCompanionTokens();
+    void refreshCompanions();
     plugins.value = await window.ytmd.listPlugins();
   }
 }
@@ -409,54 +358,7 @@ function restartApplication() {
   window.ytmd.restartApplication();
 }
 
-function restartApplicationForUpdate() {
-  window.ytmd.restartApplicationForUpdate();
-}
-
-function checkForUpdates() {
-  updateNotAvailable.value = false;
-  updateError.value = false;
-  window.ytmd.checkForUpdates();
-  checkingForUpdate.value = true;
-}
-
-function openRepository() {
-  window.ytmd.openRepository();
-}
-
-window.ytmd.handleCheckingForUpdate(() => {
-  checkingForUpdate.value = true;
-  updateError.value = false;
-});
-
-window.ytmd.handleUpdateAvailable(() => {
-  checkingForUpdate.value = false;
-  updateAvailable.value = true;
-  updateNotAvailable.value = false;
-  updateError.value = false;
-});
-
-window.ytmd.handleUpdateNotAvailable(() => {
-  checkingForUpdate.value = false;
-  updateNotAvailable.value = true;
-  updateAvailable.value = false;
-  updateError.value = false;
-});
-
-window.ytmd.handleUpdateError(() => {
-  checkingForUpdate.value = false;
-  updateNotAvailable.value = false;
-  updateAvailable.value = false;
-  updateError.value = true;
-});
-
-window.ytmd.handleUpdateDownloaded(() => {
-  checkingForUpdate.value = false;
-  updateNotAvailable.value = false;
-  updateAvailable.value = false;
-  updateError.value = false;
-  updateDownloaded.value = true;
-});
+const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleases } = window.ytmd;
 </script>
 
 <template>
@@ -705,9 +607,9 @@ window.ytmd.handleUpdateDownloaded(() => {
               @change="saveEqualizer"
             />
             <p class="eq-status" role="status">
-              {{ equalizerStatus?.message ?? "Enable the equalizer and start playback to apply a curve." }}
-              <span v-if="Number.isFinite(equalizerStatus?.preampDb)"> Effective preamp: {{ equalizerStatus.preampDb.toFixed(1) }} dB.</span>
-              <span v-if="Number.isFinite(equalizerStatus?.sampleRate)"> Output: {{ equalizerStatus.sampleRate / 1000 }} kHz.</span>
+              {{ memory.equalizerStatus?.message ?? "Enable the equalizer and start playback to apply a curve." }}
+              <span v-if="Number.isFinite(memory.equalizerStatus?.preampDb)"> Effective preamp: {{ memory.equalizerStatus.preampDb.toFixed(1) }} dB.</span>
+              <span v-if="Number.isFinite(memory.equalizerStatus?.sampleRate)"> Output: {{ memory.equalizerStatus.sampleRate / 1000 }} kHz.</span>
             </p>
             <p class="eq-note">
               Changes apply when you release a slider. Bypass disconnects the filters; after first use, audio stays routed through Web Audio until the page
@@ -757,15 +659,28 @@ window.ytmd.handleUpdateDownloaded(() => {
           />
           <YTMDSetting
             v-if="listenBrainzEnabled"
-            v-model="listenBrainzToken"
-            type="password"
+            type="custom"
+            flex-column
             indented
             name="ListenBrainz user token"
-            description="Encrypted using your operating system's secure storage."
+            :description="hasListenBrainzToken ? 'Token saved. Enter a new token to replace it.' : 'Your operating system encrypts the token on this device.'"
             :disabled="!safeStorageAvailable"
             disabled-message="Secure storage is unavailable on this system."
-            @change="saveListenBrainzToken"
-          />
+          >
+            <form v-if="safeStorageAvailable" class="token-controls" @submit.prevent="saveListenBrainzToken(listenBrainzToken.trim())">
+              <input
+                v-model="listenBrainzToken"
+                type="password"
+                aria-label="ListenBrainz user token"
+                autocomplete="off"
+                maxlength="512"
+                :disabled="savingToken"
+              />
+              <button type="submit" :disabled="savingToken || !listenBrainzToken.trim()">Save</button>
+              <button v-if="hasListenBrainzToken" type="button" :disabled="savingToken" @click="saveListenBrainzToken(null)">Remove</button>
+            </form>
+            <p v-if="tokenSaveFailed" role="alert">Unable to update the token. Check your secure storage and try again.</p>
+          </YTMDSetting>
           <YTMDSetting
             v-model="pluginManagerEnabled"
             type="checkbox"
@@ -813,7 +728,6 @@ window.ytmd.handleUpdateDownloaded(() => {
             indented
             name="Pair a Stream Deck or companion"
             description="Open pairing for five minutes, then start authorization from your Stream Deck plugin or companion app."
-            @change="memorySettingsChanged"
           />
           <YTMDSetting
             v-if="companionServerEnabled && safeStorageAvailable"
@@ -833,21 +747,22 @@ window.ytmd.handleUpdateDownloaded(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="authToken in companionServerAuthTokens" :key="authToken.appId">
+                <tr v-for="device in companions" :key="device.id">
                   <td class="companion">
-                    <span class="name">{{ authToken.appName }}</span><br />
-                    <span class="id">{{ authToken.appId }}</span>
+                    <span class="name">{{ device.appName }}</span><br />
+                    <span class="id">{{ device.appId }}</span>
                   </td>
-                  <td class="version">{{ authToken.appVersion }}</td>
+                  <td class="version">{{ device.appVersion }}</td>
                   <td class="controls">
-                    <button @click="deleteCompanionAuthToken(authToken.appId)"><span class="material-symbols-outlined">delete</span></button>
+                    <button :aria-label="'Remove ' + device.appName" @click="deleteCompanionAuthToken(device.id)">
+                      <span class="material-symbols-outlined">delete</span>
+                    </button>
                   </td>
                 </tr>
               </tbody>
             </table>
-            <div v-if="companionServerAuthTokens.length === 0" class="no-authorized-companions">
-              <td>No authorized companions</td>
-            </div>
+            <p v-if="companionError" role="alert">{{ companionError }}</p>
+            <p v-else-if="companions.length === 0" class="no-authorized-companions">No authorized companions</p>
           </YTMDSetting>
           <YTMDSetting v-model="discordPresenceEnabled" type="checkbox" name="Discord rich presence" @change="settingsChanged" />
           <YTMDSetting
@@ -866,7 +781,7 @@ window.ytmd.handleUpdateDownloaded(() => {
             :options-map="{ 0: 'App name', 1: 'Artist', 2: 'Song title' }"
             @change="settingsChanged"
           />
-          <div v-if="discordPresenceEnabled && discordPresenceConnectionFailed" class="setting indented">
+          <div v-if="discordPresenceEnabled && memory.discordPresenceConnectionFailed" class="setting indented">
             <p class="discord-failure">Discord is unavailable. Reconnecting automatically.</p>
             <button @click="restartDiscordPresence">Retry</button>
           </div>
@@ -876,7 +791,7 @@ window.ytmd.handleUpdateDownloaded(() => {
           <div class="setting">
             <p class="shortcut-title">
               Play/Pause<span
-                v-if="shortcutsPlayPauseRegisterFailed"
+                v-if="memory.shortcutsPlayPauseRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
@@ -885,25 +800,27 @@ window.ytmd.handleUpdateDownloaded(() => {
             <KeybindInput v-model="shortcutPlayPause" @change="settingsChanged" />
           </div>
           <div class="setting">
-            <p class="shortcut-title">Shuffle<span v-if="shortcutsShuffleRegisterFailed" class="material-symbols-outlined register-error">error</span></p>
+            <p class="shortcut-title">
+              Shuffle<span v-if="memory.shortcutsShuffleRegisterFailed" class="material-symbols-outlined register-error">error</span>
+            </p>
             <KeybindInput v-model="shortcutShuffle" @change="settingsChanged" />
           </div>
           <div class="setting">
             <p class="shortcut-title">
-              Navigate back<span v-if="shortcutsNavigateBackRegisterFailed" class="material-symbols-outlined register-error">error</span>
+              Navigate back<span v-if="memory.shortcutsNavigateBackRegisterFailed" class="material-symbols-outlined register-error">error</span>
             </p>
             <KeybindInput v-model="shortcutNavigateBack" @change="settingsChanged" />
           </div>
           <div class="setting">
             <p class="shortcut-title">
-              Navigate forward<span v-if="shortcutsNavigateForwardRegisterFailed" class="material-symbols-outlined register-error">error</span>
+              Navigate forward<span v-if="memory.shortcutsNavigateForwardRegisterFailed" class="material-symbols-outlined register-error">error</span>
             </p>
             <KeybindInput v-model="shortcutNavigateForward" @change="settingsChanged" />
           </div>
           <div class="setting">
             <p class="shortcut-title">
               Next<span
-                v-if="shortcutsNextRegisterFailed"
+                v-if="memory.shortcutsNextRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
@@ -914,7 +831,7 @@ window.ytmd.handleUpdateDownloaded(() => {
           <div class="setting">
             <p class="shortcut-title">
               Previous<span
-                v-if="shortcutsPreviousRegisterFailed"
+                v-if="memory.shortcutsPreviousRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
@@ -925,7 +842,7 @@ window.ytmd.handleUpdateDownloaded(() => {
           <div class="setting">
             <p class="shortcut-title">
               Thumbs Up<span
-                v-if="shortcutsThumbsUpRegisterFailed"
+                v-if="memory.shortcutsThumbsUpRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
@@ -936,7 +853,7 @@ window.ytmd.handleUpdateDownloaded(() => {
           <div class="setting">
             <p class="shortcut-title">
               Thumbs Down<span
-                v-if="shortcutsThumbsDownRegisterFailed"
+                v-if="memory.shortcutsThumbsDownRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
@@ -947,7 +864,7 @@ window.ytmd.handleUpdateDownloaded(() => {
           <div class="setting">
             <p class="shortcut-title">
               Increase Volume<span
-                v-if="shortcutsVolumeUpRegisterFailed"
+                v-if="memory.shortcutsVolumeUpRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
@@ -958,7 +875,7 @@ window.ytmd.handleUpdateDownloaded(() => {
           <div class="setting">
             <p class="shortcut-title">
               Decrease Volume<span
-                v-if="shortcutsVolumeDownRegisterFailed"
+                v-if="memory.shortcutsVolumeDownRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
@@ -983,35 +900,25 @@ window.ytmd.handleUpdateDownloaded(() => {
           <h2 class="app-name">YTM Desktop</h2>
           <p class="made-by">Created and maintained by AaranCloud</p>
           <button class="repository-button" @click="openRepository"><span class="material-symbols-outlined">code</span>View source on GitHub</button>
-          <template v-if="!autoUpdaterDisabled">
-            <button
-              v-if="!updateDownloaded"
-              :disabled="!(!checkingForUpdate && !updateAvailable && !updateDownloaded)"
-              class="update-check-button"
-              @click="checkForUpdates"
-            >
-              <span class="material-symbols-outlined">update</span>Check for updates
-            </button>
-            <button v-if="updateDownloaded" class="update-button" @click="restartApplicationForUpdate">
-              <span class="material-symbols-outlined">upgrade</span>Restart to update
-            </button>
-            <p v-if="checkingForUpdate && !updateAvailable && !updateDownloaded" class="updating">
-              <span class="material-symbols-outlined">progress_activity</span>Checking for updates...
-            </p>
-            <p v-if="updateAvailable && !updateDownloaded" class="updating">
-              <span class="material-symbols-outlined">progress_activity</span>Downloading update...
-            </p>
-            <p v-if="updateNotAvailable" class="no-update">Update not available</p>
-            <p v-if="updateError" class="update-error">Update check failed. Try again or download the latest release from GitHub.</p>
-          </template>
-          <template v-if="autoUpdaterDisabled">
-            <button disabled class="update-check-button"><span class="material-symbols-outlined">update</span>Check for updates</button>
-            <p class="no-auto-updater">Auto updater disabled</p>
-          </template>
+          <button v-if="updateState === 'ready'" class="update-button" @click="restartApplicationForUpdate">
+            <span class="material-symbols-outlined">upgrade</span>Restart to update
+          </button>
+          <button v-else-if="updateState && updateState !== 'disabled'" :disabled="!!updateProgress" class="update-check-button" @click="checkForUpdates">
+            <span class="material-symbols-outlined">update</span>{{ updateState === "error" ? "Try again" : "Check for updates" }}
+          </button>
+          <div role="status">
+            <p v-if="updateProgress" class="updating"><span class="material-symbols-outlined">progress_activity</span>{{ updateProgress }}</p>
+            <p v-else-if="updateState === 'current'" class="no-update">You're up to date.</p>
+            <p v-else-if="updateState === 'error'" class="update-error">Update failed. Try again or download the latest release.</p>
+            <p v-else-if="updateState === 'disabled'" class="no-update">This copy uses manual updates.</p>
+          </div>
+          <button v-if="updateState === 'disabled' || updateState === 'error'" class="repository-button" @click="openReleases">
+            <span class="material-symbols-outlined">download</span>View latest release
+          </button>
           <span class="version-info">
             <p class="version">Version: {{ ytmdVersion }}</p>
-            <p class="branch">Branch: {{ ytmdBranch }}</p>
-            <p class="commit">Commit: {{ ytmdCommitHash }}</p>
+            <p v-if="ytmdBranch" class="branch">Branch: {{ ytmdBranch }}</p>
+            <p v-if="ytmdCommitHash" class="commit">Commit: {{ ytmdCommitHash }}</p>
           </span>
         </div>
       </div>
@@ -1361,6 +1268,28 @@ window.ytmd.handleUpdateDownloaded(() => {
   line-height: 1.5;
 }
 
+.token-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+
+.token-controls input {
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 8px;
+  color: inherit;
+  background: #17151b;
+  border: 1px solid #45404d;
+  border-radius: 6px;
+}
+
+.token-controls button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .plugin-list {
   padding: 10px 0 14px;
 }
@@ -1502,13 +1431,6 @@ window.ytmd.handleUpdateDownloaded(() => {
 .updating,
 .no-update,
 .update-error {
-  display: flex;
-  align-items: center;
-  color: #888888;
-  margin: 0 0 8px 0;
-}
-
-.no-auto-updater {
   display: flex;
   align-items: center;
   color: #888888;

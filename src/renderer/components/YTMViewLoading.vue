@@ -1,33 +1,14 @@
 <script setup lang="ts">
-import { onBeforeMount, ref } from "vue";
+import { useMemoryState } from "../memory-state";
 import logo from "~assets/icons/ytmd.png";
 
-const memoryStore = window.ytmd.memoryStore;
-
-const ytmViewLoading = ref<boolean>(await memoryStore.get("ytmViewLoading"));
-const ytmViewLoadingError = ref<boolean>(await memoryStore.get("ytmViewLoadingError"));
-const ytmViewLoadTimedout = ref<boolean>(await memoryStore.get("ytmViewLoadTimedout"));
-const ytmViewLoadingStatus = ref<string>((await memoryStore.get("ytmViewLoadingStatus")) ?? "");
-
-onBeforeMount(async () => {
-  ytmViewLoading.value = await memoryStore.get("ytmViewLoading");
-  ytmViewLoadTimedout.value = await memoryStore.get("ytmViewLoadTimedout");
-  ytmViewLoadingError.value = await memoryStore.get("ytmViewLoadingError");
-  ytmViewLoadingStatus.value = (await memoryStore.get("ytmViewLoadingStatus")) ?? "";
-});
-
-memoryStore.onStateChanged(newState => {
-  ytmViewLoading.value = newState.ytmViewLoading;
-  ytmViewLoadingError.value = newState.ytmViewLoadingError;
-  ytmViewLoadTimedout.value = newState.ytmViewLoadTimedout;
-  ytmViewLoadingStatus.value = newState.ytmViewLoadingStatus;
-});
+const memory = useMemoryState();
 </script>
 
 <template>
   <div class="ytmview-loading-container">
     <Transition name="fade">
-      <div v-if="ytmViewLoading" class="ytmview-loading">
+      <div v-if="memory.ytmViewLoading" class="ytmview-loading">
         <img class="logo" :src="logo" />
         <div class="music-loader">
           <div class="loader-line"></div>
@@ -39,8 +20,8 @@ memoryStore.onStateChanged(newState => {
           <div class="loader-line"></div>
           <div class="loader-line"></div>
         </div>
-        <p :class="{ 'ytmview-loading-status': true, 'error': ytmViewLoadingError }">{{ ytmViewLoadingStatus }}</p>
-        <p v-if="ytmViewLoadTimedout" class="ytmview-loading-timeout">YouTube Music is taking longer than usual to load</p>
+        <p :class="{ 'ytmview-loading-status': true, 'error': memory.ytmViewLoadingError }">{{ memory.ytmViewLoadingStatus }}</p>
+        <p v-if="memory.ytmViewLoadTimedout" class="ytmview-loading-timeout">YouTube Music is taking longer than usual to load</p>
       </div>
       <div v-else class="ytmview-loading"></div>
     </Transition>

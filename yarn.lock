@@ -2644,9 +2644,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"fastify@npm:5.12.9":
-  version: 5.12.9
-  resolution: "fastify@npm:5.12.9"
+"fastify@npm:5.12.10":
+  version: 5.12.10
+  resolution: "fastify@npm:5.12.10"
   dependencies:
     "@fastify/ajv-compiler": "npm:^4.0.5"
     "@fastify/error": "npm:^4.0.0"
@@ -2663,7 +2663,7 @@ __metadata:
     secure-json-parse: "npm:^4.0.0"
     semver: "npm:^7.6.0"
     toad-cache: "npm:^3.7.0"
-  checksum: 10c0/d70e8356ec90943489e3b81f3f19f95516542d313b829e1f810bf0e1865f9ec7463ccb097e92d82b643ef142dcd1f6f6e0c86c67be5e786cc35b4be2dfa7723c
+  checksum: 10c0/299a561bfd2e22f0fc0339b565e277d7daf7b17925094d2a84ae20fa3b61272d380895b79bb8fc88dc592829a38b9f3f0a0448d5098d43e7fc9d66a537413ccd
   languageName: node
   linkType: hard
 
@@ -3386,10 +3386,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"material-symbols@npm:^0.50.0":
-  version: 0.50.0
-  resolution: "material-symbols@npm:0.50.0"
-  checksum: 10c0/69416f741955dea7d814f394f1e5fa87ab8998b97adaa83ee5107f0dd98c178365cd3836d59f1447caf4e6b53e5892e14a3e45fbb8ae175210f71b5fa8c0eba3
+"material-symbols@npm:^0.51.0":
+  version: 0.51.0
+  resolution: "material-symbols@npm:0.51.0"
+  checksum: 10c0/dd88d4625ec431a24c0ab7d311a66a6e602911c263c8033f25dd7eaf6a2b4ab91e96ea34143161eae45ffb73f6d14ea61a88a262e39c470899931a207bb78a75
   languageName: node
   linkType: hard
 
@@ -4929,11 +4929,11 @@ __metadata:
     eslint-import-resolver-typescript: "npm:^4.4.5"
     eslint-plugin-import-x: "npm:^4.19.1"
     eslint-plugin-vue: "npm:^10.12.1"
-    fastify: "npm:5.12.9"
+    fastify: "npm:5.12.10"
     globals: "npm:^17.14.0"
     husky: "npm:^9.1.7"
     lint-staged: "npm:^17.6.2"
-    material-symbols: "npm:^0.50.0"
+    material-symbols: "npm:^0.51.0"
     prettier: "npm:3.10.2"
     socket.io: "npm:^4.8.4"
     typebox: "npm:^1.4.9"

@@ -80,8 +80,8 @@
     "ajv-formats": "^3.0.1",
     "conf": "^16.0.0",
     "electron-log": "5.4.4",
-    "fastify": "5.12.9",
-    "material-symbols": "^0.50.0",
+    "fastify": "5.12.10",
+    "material-symbols": "^0.51.0",
     "socket.io": "^4.8.4",
     "typebox": "^1.4.9",
     "vue": "^3.5.46"

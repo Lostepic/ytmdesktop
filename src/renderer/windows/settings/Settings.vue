@@ -6,30 +6,13 @@ import KeybindInput from "../../components/KeybindInput.vue";
 import YTMDSetting from "../../components/YTMDSetting.vue";
 import { ThemePreset, TrayIconStyle } from "~shared/store/schema";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
-import logo from "~assets/icons/ytmd.png";
-
-declare const YTMD_GIT_COMMIT_HASH: string;
-declare const YTMD_GIT_BRANCH: string;
-
-const ytmdCommitHash = YTMD_GIT_COMMIT_HASH.substring(0, 7);
-const ytmdBranch = YTMD_GIT_BRANCH;
+import AboutPanel from "./AboutPanel.vue";
 
 const isDarwin = window.ytmd.isDarwin;
 const isLinux = window.ytmd.isLinux;
 const store = window.ytmd.store;
 const memory = useMemoryState();
 const safeStorageAvailable = computed(() => memory.safeStorageAvailable ?? false);
-const updateState = computed(() => memory.updateState);
-const busyUpdates = {
-  checking: "Checking for updates…",
-  downloading: "Downloading update…",
-  restarting: "Restarting to install…"
-};
-const updateProgress = computed(() => {
-  const state = updateState.value;
-  return state === "checking" || state === "downloading" || state === "restarting" ? busyUpdates[state] : "";
-});
-
 const [ytmdVersion, general, appearance, playback, integrations, shortcuts] = await Promise.all([
   window.ytmd.getAppVersion(),
   store.get("general"),
@@ -40,14 +23,14 @@ const [ytmdVersion, general, appearance, playback, integrations, shortcuts] = aw
 ]);
 
 const currentTab = ref(1);
+const contentPane = ref<HTMLElement>();
 const settingsSearch = ref("");
 const tabMeta: Record<number, { title: string; description: string }> = {
   1: { title: "General", description: "Startup, notifications, and desktop behaviour." },
   2: { title: "Appearance", description: "Make the player feel at home on your desktop." },
   3: { title: "Playback", description: "Control how music resumes, sounds, and appears." },
   4: { title: "Plugins & devices", description: "Connect Stream Deck, companion apps, and music services." },
-  5: { title: "Keyboard shortcuts", description: "Keep the music moving from anywhere." },
-  99: { title: "About", description: "Version details and application updates." }
+  5: { title: "Keyboard shortcuts", description: "Keep the music moving from anywhere." }
 };
 const requiresRestart = ref(false);
 const disableHardwareAcceleration = ref<boolean>(general.disableHardwareAcceleration);
@@ -76,6 +59,9 @@ function changeCompactMode() {
 
 const continueWhereYouLeftOff = ref<boolean>(playback.continueWhereYouLeftOff);
 const continueWhereYouLeftOffPaused = ref<boolean>(playback.continueWhereYouLeftOffPaused);
+const blockAds = ref<boolean>(playback.blockAds ?? false);
+const autoSkipAds = ref<boolean>(playback.autoSkipAds ?? true);
+const autoMuteAds = ref<boolean>(playback.autoMuteAds ?? true);
 const enableSpeakerFill = ref<boolean>(playback.enableSpeakerFill);
 const progressInTaskbar = ref<boolean>(playback.progressInTaskbar);
 const ratioVolume = ref<boolean>(playback.ratioVolume);
@@ -150,6 +136,9 @@ store.onDidAnyChange(newState => {
 
   continueWhereYouLeftOff.value = newState.playback.continueWhereYouLeftOff;
   continueWhereYouLeftOffPaused.value = newState.playback.continueWhereYouLeftOffPaused;
+  blockAds.value = newState.playback.blockAds ?? false;
+  autoSkipAds.value = newState.playback.autoSkipAds ?? true;
+  autoMuteAds.value = newState.playback.autoMuteAds ?? true;
   enableSpeakerFill.value = newState.playback.enableSpeakerFill;
   progressInTaskbar.value = newState.playback.progressInTaskbar;
   ratioVolume.value = newState.playback.ratioVolume;
@@ -210,6 +199,9 @@ async function settingsChanged() {
     playback: {
       continueWhereYouLeftOff: continueWhereYouLeftOff.value,
       continueWhereYouLeftOffPaused: continueWhereYouLeftOffPaused.value,
+      blockAds: blockAds.value,
+      autoSkipAds: autoSkipAds.value,
+      autoMuteAds: autoMuteAds.value,
       progressInTaskbar: progressInTaskbar.value,
       enableSpeakerFill: enableSpeakerFill.value,
       ratioVolume: ratioVolume.value,
@@ -329,6 +321,8 @@ watch([companionServerEnabled, safeStorageAvailable], () => {
 });
 
 async function changeTab(newTab: number) {
+  settingsSearch.value = "";
+  contentPane.value?.scrollTo(0, 0);
   currentTab.value = newTab;
   if (newTab === 4) {
     void refreshCompanions();
@@ -357,8 +351,6 @@ function handlePluginPermission(event: Event, pluginId: string, permission: stri
 function restartApplication() {
   window.ytmd.restartApplication();
 }
-
-const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleases } = window.ytmd;
 </script>
 
 <template>
@@ -388,7 +380,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           <button :class="{ active: currentTab === 99 }" @click="changeTab(99)"><span class="material-symbols-outlined">info</span>About</button>
         </li>
       </ul>
-      <div class="content">
+      <div ref="contentPane" class="content">
         <div class="settings-search">
           <span class="material-symbols-outlined">search</span>
           <input v-model="settingsSearch" type="search" placeholder="Search settings" aria-label="Search settings" />
@@ -532,6 +524,33 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             name="Pause on application launch"
             @change="settingsChanged"
           />
+          <section class="ad-controls" aria-label="Ad controls">
+            <header v-if="!settingsSearch.trim()">
+              <strong>Ad controls</strong>
+              <p>Skipping and muting work independently, even when blocking is off.</p>
+            </header>
+            <YTMDSetting
+              v-model="blockAds"
+              type="checkbox"
+              name="Block ads"
+              description="Block known ad requests in YTM Desktop only. Some ads may still play, and YouTube may restrict playback."
+              @change="settingsChanged"
+            />
+            <YTMDSetting
+              v-model="autoSkipAds"
+              type="checkbox"
+              name="Auto-skip video ads"
+              description="Press YouTube Music’s Skip button when it appears, even in Small Display mode. Unskippable ads still play."
+              @change="settingsChanged"
+            />
+            <YTMDSetting
+              v-model="autoMuteAds"
+              type="checkbox"
+              name="Auto-mute ads"
+              description="Mute detected ads while they play without changing your song volume."
+              @change="settingsChanged"
+            />
+          </section>
           <YTMDSetting
             v-model="progressInTaskbar"
             type="checkbox"
@@ -895,32 +914,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           />
         </div>
 
-        <div v-if="currentTab === 99" class="about-tab">
-          <img class="icon" :src="logo" />
-          <h2 class="app-name">YTM Desktop</h2>
-          <p class="made-by">Created and maintained by AaranCloud</p>
-          <button class="repository-button" @click="openRepository"><span class="material-symbols-outlined">code</span>View source on GitHub</button>
-          <button v-if="updateState === 'ready'" class="update-button" @click="restartApplicationForUpdate">
-            <span class="material-symbols-outlined">upgrade</span>Restart to update
-          </button>
-          <button v-else-if="updateState && updateState !== 'disabled'" :disabled="!!updateProgress" class="update-check-button" @click="checkForUpdates">
-            <span class="material-symbols-outlined">update</span>{{ updateState === "error" ? "Try again" : "Check for updates" }}
-          </button>
-          <div role="status">
-            <p v-if="updateProgress" class="updating"><span class="material-symbols-outlined">progress_activity</span>{{ updateProgress }}</p>
-            <p v-else-if="updateState === 'current'" class="no-update">You're up to date.</p>
-            <p v-else-if="updateState === 'error'" class="update-error">Update failed. Try again or download the latest release.</p>
-            <p v-else-if="updateState === 'disabled'" class="no-update">This copy uses manual updates.</p>
-          </div>
-          <button v-if="updateState === 'disabled' || updateState === 'error'" class="repository-button" @click="openReleases">
-            <span class="material-symbols-outlined">download</span>View latest release
-          </button>
-          <span class="version-info">
-            <p class="version">Version: {{ ytmdVersion }}</p>
-            <p v-if="ytmdBranch" class="branch">Branch: {{ ytmdBranch }}</p>
-            <p v-if="ytmdCommitHash" class="commit">Commit: {{ ytmdCommitHash }}</p>
-          </span>
-        </div>
+        <AboutPanel v-if="currentTab === 99" :version="ytmdVersion" :update-state="memory.updateState" />
       </div>
     </div>
   </div>
@@ -939,6 +933,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
 
 .content {
   overflow: auto;
+  scroll-padding-top: 72px;
   flex-grow: 1;
   min-width: 0;
   padding: 30px clamp(24px, 5vw, 64px) 44px;
@@ -1168,6 +1163,20 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   user-select: text;
 }
 
+.ad-controls > header {
+  padding: 16px 0 4px;
+  font-size: 14px;
+}
+.ad-controls > header p {
+  margin: 4px 0 0;
+  color: #c4bccc;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ad-controls:has(header) {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
 .equalizer {
   margin-top: 22px;
   padding-top: 12px;
@@ -1342,43 +1351,6 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   color: #969696;
 }
 
-.about-tab {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  flex-direction: column;
-  height: 100%;
-  max-width: 520px;
-  max-height: 620px;
-  margin: auto;
-  padding: 36px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 18px;
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
-}
-
-.icon {
-  width: 96px;
-  height: 96px;
-  margin-bottom: 16px;
-}
-
-.app-name {
-  margin: 0;
-  letter-spacing: -0.035em;
-}
-
-.version-info .version,
-.version-info .branch,
-.version-info .commit {
-  margin: 4px 0;
-  color: #bbbbbb;
-}
-
-.made-by {
-  margin: 16px 0;
-}
-
 .restart-banner {
   max-width: 760px;
   margin: 0 0 16px;
@@ -1405,71 +1377,6 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   border-radius: 4px;
   padding: 8px 16px;
   cursor: pointer;
-}
-
-.update-check-button,
-.repository-button {
-  display: flex;
-  align-items: center;
-  background-color: transparent;
-  border: 1px solid #ffffff;
-  border-radius: 4px;
-  padding: 4px 8px;
-  margin-bottom: 8px;
-  cursor: pointer;
-}
-
-.repository-button {
-  color: #ffffff;
-}
-
-.update-check-button:disabled {
-  border: 1px solid #888888;
-  cursor: not-allowed;
-}
-
-.updating,
-.no-update,
-.update-error {
-  display: flex;
-  align-items: center;
-  color: #888888;
-  margin: 0 0 8px 0;
-}
-
-.updating .material-symbols-outlined {
-  animation: rotation 1s infinite linear;
-}
-
-@keyframes rotation {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(359deg);
-  }
-}
-
-.update-button {
-  display: flex;
-  align-items: center;
-  background-color: #f44336;
-  border: none;
-  border-radius: 4px;
-  padding: 4px 8px;
-  margin-bottom: 8px;
-  cursor: pointer;
-}
-
-.update-check-button .material-symbols-outlined,
-.repository-button .material-symbols-outlined,
-.updating .material-symbols-outlined,
-.update-button .material-symbols-outlined {
-  margin-right: 4px;
-}
-
-.version-info {
-  user-select: text;
 }
 
 .setting.disabled {

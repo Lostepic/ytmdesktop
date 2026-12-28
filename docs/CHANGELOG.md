@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.5.8 — Playback recovery, ad controls and download verification
+
+- Rework **Settings → About** for smaller screens. Show the Electron version, platform, architecture and source revision alongside updates. Check a Windows installer, macOS archive or Linux package against the corresponding GitHub release without uploading the file.
+- Resume the saved position only on the intended track after a pre-roll. Handle late metadata and replacement players without stale controls, and consolidate settings reads, event listeners and repeated menu refreshes.
+- Check packaged runtime protections on all targets, compare the application archive across builds and require GitHub build provenance for new releases. Verify the Windows installer payload, both Linux packages and the extracted macOS archives before publishing.
+- Add optional, app-only filtering of known ad requests in **Settings → Playback → Ad controls**. Blocking is off by default.
+- Automatically mute detected ads and press YouTube Music’s Skip button when available. Both fallbacks are independently switchable, default to on and work when the video is hidden. Music keeps its volume and mute settings.
+- Show **Ad** or **Ad muted** on the Echo Show 5 and other small displays. Keep ad progress out of the saved song position and SponsorBlock segment checks.
+- Include the production and development dependency updates from #109–#112, including Electron 45.8.2 and Fastify 5.12.10.
+
+Windows Setup is unsigned. A matching hash or GitHub attestation verifies the download's identity, not its safety. Do not run a download flagged by security software.
+
 ## 3.5.7 — Installer, updates and desktop reliability
 
 - Show update progress in **Settings → About** even after reopening the window. Retry failed checks or downloads and open the latest GitHub release directly when manual updates are needed.

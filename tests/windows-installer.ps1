@@ -5,7 +5,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path -LiteralPath $Root).Path
-$version = (Get-Content -Raw -LiteralPath "$Root/package.json" | ConvertFrom-Json).version
+$manifest = Get-Content -Raw -LiteralPath "$Root/package.json" | ConvertFrom-Json
+$version = $manifest.version
 $vendor = "$Root/node_modules/electron-winstaller/vendor"
 $output = "$Root/out/make/squirrel.windows/x64"
 $installer = "$output/YTM Desktop-$version Setup.exe"
@@ -13,9 +14,26 @@ $staging = "$Root/out/YTM Desktop-win32-x64"
 $app = "$staging/youtube-music-desktop-app.exe"
 $package = "youtube_music_desktop_app-$version-full.nupkg"
 
+$runtimeVersion = (Get-Content -Raw -LiteralPath "$staging/version").Trim()
+if ($runtimeVersion -cne $manifest.devDependencies.electron) { throw "Unexpected Electron runtime: $runtimeVersion" }
+# Check the app's native architecture. The Squirrel setup bootstrapper itself
+# can be 32-bit even when it installs an x64 application.
+$stream = [IO.File]::OpenRead($app)
+try {
+    $pe = [Reflection.PortableExecutable.PEReader]::new($stream)
+    try {
+        if ($pe.PEHeaders.CoffHeader.Machine -ne [Reflection.PortableExecutable.Machine]::Amd64) {
+            throw 'Expected an x64 Windows application.'
+        }
+    } finally { $pe.Dispose() }
+} finally { $stream.Dispose() }
+node "$PSScriptRoot/verify-fuses.mjs" $app
+if ($LASTEXITCODE -ne 0) { throw 'Packaged Electron fuse verification failed.' }
+
 $expectedStatus = if ($RequireSigning) { 'Valid' } else { 'NotSigned' }
 $signer = $null
 foreach ($file in @($installer, $app)) {
+    if ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion -cne $version) { throw "Unexpected product version: $file" }
     $signature = Get-AuthenticodeSignature -LiteralPath $file
     $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
     Write-Host "$(Split-Path -Leaf $file): $($signature.Status), SHA256 $digest"
@@ -24,6 +42,18 @@ foreach ($file in @($installer, $app)) {
         $thumbprint = $signature.SignerCertificate.Thumbprint
         if (!$thumbprint -or ($signer -and $signer -ne $thumbprint)) { throw 'Installer and app must have the same signer.' }
         $signer = $thumbprint
+    }
+}
+
+# Reject extra or duplicate payloads, not just mismatches in the three files
+# consumed by the updater. -ba omits the header describing Setup.exe itself.
+function Assert-InstallerEntries {
+    $listing = & "$vendor/7z.exe" l -ba -slt -tzip -spd -- $installer
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the installer payload.' }
+    $entries = @($listing -cmatch '^Path = ' -creplace '^Path = ', '')
+    $allowed = @('background.gif', 'RELEASES', 'Update.exe', $package)
+    if ($entries.Count -ne $allowed.Count -or (Compare-Object $allowed $entries -CaseSensitive)) {
+        throw 'Unexpected or duplicate installer payload.'
     }
 }
 
@@ -101,6 +131,21 @@ function Assert-PackageContents([IO.Compression.ZipArchive]$Archive) {
         if ($hash -ne (Get-FileHash -LiteralPath $source.FullName -Algorithm SHA256).Hash) { throw "Package hash mismatch: $name" }
     }
     if ($expected.Count) { throw "Missing package entries: $($expected.Keys -join ', ')" }
+    # The updater identifies the installed product via NuGet metadata, not the
+    # filename. Read only the already validated, unique manifest.
+    $spec = $Archive.GetEntry('youtube_music_desktop_app.nuspec')
+    $settings = [Xml.XmlReaderSettings]::new()
+    $settings.MaxCharactersInDocument = 65536
+    $settings.CloseInput = $true
+    $reader = [Xml.XmlReader]::Create($spec.Open(), $settings)
+    try {
+        $document = [Xml.XmlDocument]::new()
+        $document.Load($reader)
+        $metadata = $document.package.metadata
+        if ($metadata.id -cne 'youtube_music_desktop_app' -or $metadata.version -cne $version -or $metadata.title -cne $manifest.productName) {
+            throw 'NuGet identity does not match the app and release version.'
+        }
+    } finally { $reader.Dispose() }
     Write-Host "Verified $count staged files in the Windows package."
 }
 
@@ -115,6 +160,8 @@ $archive = [IO.Compression.ZipFile]::OpenRead("$output/$package")
 try { Assert-PackageContents $archive }
 finally { $archive.Dispose() }
 
+Assert-InstallerEntries
+Assert-EmbeddedFile 'background.gif' "$Root/node_modules/electron-winstaller/resources/install-spinner.gif"
 Assert-EmbeddedFile $package "$output/$package"
 Assert-EmbeddedFile 'RELEASES' "$output/RELEASES"
 # Code signing changes the updater bytes. Only unsigned builds match the locked vendor copy.

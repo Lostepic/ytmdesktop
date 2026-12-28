@@ -48,15 +48,16 @@ Get the installer for your platform from [GitHub Releases](https://github.com/Lo
 | macOS | `darwin-arm64` ZIP for Apple Silicon; `darwin-x64` ZIP for Intel |
 | Linux x64 | `.deb` for Debian/Ubuntu; `.rpm` for Fedora/RHEL |
 
-Open **Settings → About** to check for updates on installed Windows copies. For macOS and Linux, download the latest package from Releases.
+Open **Settings → About** to check for updates on installed Windows copies. For macOS and Linux, download the latest package from Releases. In 3.5.8, **Verify download** compares a file with GitHub's published checksum without uploading it.
 
-The Windows installer is unsigned. See the [Windows security report](https://github.com/Lostepic/ytmdesktop/issues/100) and [download verification guide](docs/USER-GUIDE.md#verify-a-download). If security software flags a download, don't run it.
+The Windows installer is unsigned. [Verify the exact download](docs/USER-GUIDE.md#verify-a-download) before installation. A matching checksum confirms file identity, not safety. If security software flags it, don't run it. [Windows report](https://github.com/Lostepic/ytmdesktop/issues/100).
 
 ## What you can do
 
 - **Make the player your own.** Choose a built-in theme, use the compact mini-player, control playback with global shortcuts, or pick up where you left off when you launch the app.
 - **Use a smaller screen.** Small Display mode gives you large playback controls, swipeable browsing, and search. Up Next opens at the current track and lets you page through long queues without leaving the player.
 - **Tune the sound.** The optional ten-band EQ has presets, a preamp, and automatic headroom. It changes the tone, not the quality of the stream supplied by YouTube Music.
+- **Manage ads.** [Playback settings](docs/USER-GUIDE.md#ad-controls) let you enable request filtering, auto-skip and temporary ad muting independently, even when the video is hidden.
 - **Connect your desktop tools.** Pair a compatible Stream Deck connector, export now-playing data locally for OBS, or enable Discord Rich Presence, ListenBrainz, or SponsorBlock. Optional performance telemetry stays on your device.
 
 ## Quick setup

@@ -22,12 +22,15 @@ const seekable = computed(() => props.player.ready && props.player.duration > 0 
 const progress = computed(() => seekDraft.value ?? props.player.progress);
 const volume = computed(() => volumeDraft.value ?? props.player.volume);
 const repeatLabel = computed(() => ["Repeat off", "Repeat all", "Repeat one"][props.player.repeatMode] ?? "Repeat off");
-watch(
-  () => props.player.title,
-  () => {
-    seekDraft.value = null;
-  }
-);
+const playbackStatus = computed(() => {
+  if (props.player.buffering) return "BUFFERING";
+  if (props.player.live) return "LIVE";
+  if (props.player.playing) return "NOW PLAYING";
+  return props.player.ready ? "PAUSED" : "YOUR MUSIC, WITH ROOM TO BREATHE";
+});
+watch([() => props.player.title, () => props.player.adPlaying], () => {
+  seekDraft.value = null;
+});
 function seek() {
   if (seekable.value && seekDraft.value !== null) emit("command", "seekTo", seekDraft.value);
   seekDraft.value = null;
@@ -78,19 +81,7 @@ function changeVolume() {
         <span v-else class="material-symbols-outlined artwork-placeholder" aria-hidden="true">music_note</span>
       </div>
       <div class="track-panel">
-        <span class="playback-status">{{
-          player.adPlaying
-            ? "ADVERTISEMENT"
-            : player.buffering
-              ? "BUFFERING"
-              : player.live
-                ? "LIVE"
-                : player.playing
-                  ? "NOW PLAYING"
-                  : player.ready
-                    ? "PAUSED"
-                    : "YOUR MUSIC, WITH ROOM TO BREATHE"
-        }}</span>
+        <span class="playback-status" :class="{ 'during-ad': player.adPlaying }">{{ playbackStatus }}</span>
         <h1 :title="player.title">{{ player.title }}</h1>
         <p class="artist" :title="player.artist">{{ player.artist }}</p>
         <p v-if="player.album" class="album" :title="player.album">{{ player.album }}</p>
@@ -98,7 +89,12 @@ function changeVolume() {
           <button aria-label="Previous track" :disabled="!player.ready || player.adPlaying" @click="emit('command', 'previous')">
             <span class="material-symbols-outlined" aria-hidden="true">skip_previous</span>
           </button>
-          <button class="play" :aria-label="player.playing ? 'Pause' : 'Play'" :disabled="!player.ready" @click="emit('command', 'playPause')">
+          <button
+            class="play"
+            :aria-label="player.playing ? 'Pause' : 'Play'"
+            :disabled="!player.ready && !player.adPlaying"
+            @click="emit('command', 'playPause')"
+          >
             <span class="material-symbols-outlined" aria-hidden="true">{{ player.playing ? "pause" : "play_arrow" }}</span>
           </button>
           <button aria-label="Next track" :disabled="!player.ready || player.adPlaying" @click="emit('command', 'next')">
@@ -117,7 +113,11 @@ function changeVolume() {
       </div>
     </section>
 
-    <div class="seek-row">
+    <div v-if="player.adPlaying" class="ad-status" role="status">
+      <strong>{{ player.adMuted ? "Ad muted" : "Ad" }}</strong>
+      <span v-if="player.autoSkipAds">Auto-skip when available</span>
+    </div>
+    <div v-else class="seek-row">
       <span>{{ player.live ? "LIVE" : time(progress) }}</span>
       <input
         :value="progress"
@@ -266,6 +266,7 @@ nav {
 .now-playing {
   display: grid;
   grid-template-columns: minmax(90px, 0.65fr) minmax(0, 1.35fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 28px;
   min-height: 0;
   align-items: center;
@@ -302,6 +303,10 @@ nav {
   font-size: 10px;
   font-weight: 650;
   letter-spacing: 0.15em;
+}
+.playback-status.during-ad {
+  /* Keep the transport controls in place while the status moves to the timeline. */
+  visibility: hidden;
 }
 h1 {
   margin: 7px 0;
@@ -363,6 +368,20 @@ h1 {
 }
 .like[aria-pressed="true"] .material-symbols-outlined {
   font-variation-settings: "FILL" 1;
+}
+.ad-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: clamp(13px, 3.5vw, 14px);
+}
+.ad-status strong {
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 .seek-row {
   display: grid;
@@ -450,6 +469,21 @@ input[type="range"] {
   }
   nav {
     gap: 4px;
+  }
+}
+/* A two-line title must leave space between the touch controls and the
+   timeline or ad status, including with the desktop title bar visible. */
+@media (min-width: 601px) and (min-height: 401px) and (max-height: 480px) {
+  h1 {
+    font-size: clamp(23px, 6.5vh, 31px);
+    margin: 4px 0;
+  }
+  .transport {
+    margin-top: 10px;
+  }
+  .transport .play {
+    width: 64px;
+    height: 64px;
   }
 }
 @media (max-height: 400px) {

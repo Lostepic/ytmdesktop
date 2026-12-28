@@ -29,11 +29,18 @@ if (!process.versions.electron) {
     event.reply("memoryStore:stateChanged", memory);
   });
   const actions = [];
-  for (const channel of ["app:openReleases", "app:checkForUpdates", "app:restartApplicationForUpdate"]) {
+  for (const channel of ["app:openRepository", "app:openReleases", "app:checkForUpdates", "app:restartApplicationForUpdate"]) {
     ipcMain.on(channel, () => actions.push(channel));
   }
+  const verificationRequests = [];
+  let selectedDownload;
+  ipcMain.handle("app:verifyDownload", (_event, ...args) => {
+    verificationRequests.push(args);
+    return selectedDownload;
+  });
   const preloadSource = fs.readFileSync(path.join(__dirname, "../src/renderer/windows/settings/preload.ts"), "utf8");
   for (const [, channel] of preloadSource.matchAll(/ipcRenderer\.invoke\("([^"]+)"/g)) {
+    if (channel === "app:verifyDownload") continue;
     ipcMain.handle(channel, (event, value) => {
       if (channel === "companions:list") return devices;
       if (channel === "companions:revoke") {
@@ -109,6 +116,45 @@ if (!process.versions.electron) {
           }
           assert.fail("Settings did not reach " + condition);
         };
+        const adLabels = { blockAds: "Block ads", autoSkipAds: "Auto-skip video ads", autoMuteAds: "Auto-mute ads" };
+        const adToggle = key => `[...document.querySelectorAll('.ad-controls .ytmd-setting')]
+          .find(row => row.querySelector('.name')?.textContent.trim() === ${JSON.stringify(adLabels[key])})?.querySelector('input[type=checkbox]')`;
+        const defaults = { blockAds: false, autoSkipAds: true, autoMuteAds: true };
+        for (const [key, checked] of Object.entries(defaults)) {
+          assert.equal(await run(`${adToggle(key)}?.checked`), checked, `${key} should use its default on existing profiles`);
+        }
+        assert.ok((await text()).includes("YouTube may restrict playback"));
+        const changed = { ...defaults };
+        // Both fallback controls must be usable with blocking off.
+        for (const key of ["autoMuteAds", "autoSkipAds", "blockAds"]) {
+          const savedPlayback = new Promise(resolve => ipcMain.once("settings:setMany", (_event, changes) => resolve(changes.playback)));
+          await run(`${adToggle(key)}.click()`);
+          changed[key] = !changed[key];
+          const playback = await savedPlayback;
+          for (const [name, checked] of Object.entries(changed)) {
+            assert.equal(playback[name], checked, `Changing ${key} should persist the correct ${name} preference`);
+          }
+        }
+        const syncAds = async (next, previous) => {
+          window.webContents.send("settings:stateChanged", { ...values, playback: next }, { ...values, playback: previous });
+          for (const [key, checked] of Object.entries(next)) await waitFor(`${adToggle(key)}?.checked === ${checked}`);
+        };
+        await syncAds(defaults, changed);
+        await syncAds(changed, defaults);
+        await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('General')).click()");
+        const search = query => run(`(() => {
+          const input = document.querySelector('[aria-label="Search settings"]');
+          input.value = ${JSON.stringify(query)};
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        })()`);
+        for (const [key, term] of Object.entries({ blockAds: "block ads", autoSkipAds: "video ads", autoMuteAds: "mute ads" })) {
+          await search(term);
+          await waitFor(`${adToggle(key)}?.offsetWidth > 0`);
+          assert.equal(await run(`${adToggle(key)}.checked`), changed[key]);
+        }
+        await search("");
+        await waitFor("!document.querySelector('.playback-tab')");
+        console.log("PASS: independent ad controls, defaults, persistence, live changes and settings search");
         assert.equal(await run("typeof window.ytmd.safeStorage"), "undefined");
         await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('Integrations')).click()");
         await waitFor("document.body.innerText.includes('Test Deck')");
@@ -128,8 +174,14 @@ if (!process.versions.electron) {
         await waitFor("!document.querySelector('.token-controls button[type=button]')");
         assert.ok(saved.some(([key, value]) => key === "listenBrainz:setToken" && value === null));
         console.log("PASS: no generic storage bridge; revoke by pairing ID and replace or clear a write-only token");
+        await run("document.querySelector('.content').scrollTop = 800");
         await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('About')).click()");
         assert.ok((await text()).includes(require("../package.json").version));
+        assert.equal(await run("document.querySelector('.content').scrollTop"), 0, "About must open at the top");
+        const buildInfo = await run("document.querySelector('.version-info').innerText");
+        assert.ok(buildInfo.includes(process.versions.electron));
+        assert.ok(buildInfo.includes(process.arch));
+        assert.ok(buildInfo.includes(({ win32: "Windows", darwin: "macOS", linux: "Linux" })[process.platform]));
         assert.equal(subscriptions, 1);
         assert.ok((await text()).includes("Downloading update"));
         assert.ok(await run("document.querySelector('.update-check-button').disabled"));
@@ -149,9 +201,38 @@ if (!process.versions.electron) {
         await run("[...document.querySelectorAll('.repository-button')].find(b => b.textContent.includes('View latest release')).click()");
         await waitFor("!document.querySelector('.update-check-button')");
         assert.deepEqual(actions, ["app:checkForUpdates", "app:restartApplicationForUpdate", "app:openReleases"]);
+        const opened = new Promise(resolve => ipcMain.once("app:openRepository", resolve));
+        await run("document.querySelector('header .repository-button').click()");
+        await opened;
+        assert.equal(actions.at(-1), "app:openRepository");
         console.log("PASS: Settings restores update progress, retries, restarts and links to manual releases");
+        assert.ok((await text()).includes("The file stays on this device."));
+        assert.equal(verificationRequests.length, 0, "Verification must be opt-in");
+        const download = { name: "YTM.Desktop-darwin-arm64-3.5.7.zip", sha256: "a1".repeat(32) };
+        for (const [status, expected] of [
+          ["mismatch", "Do not run this file"], ["cancelled", "Verification cancelled"],
+          ["unavailable", "Could not verify"], ["unsupported", "Choose a YTM Desktop release"],
+          ["match", "not that it is safe"]
+        ]) {
+          const selection = Promise.withResolvers();
+          selectedDownload = selection.promise;
+          await run("document.querySelector('.verify-button').click()");
+          await waitFor("document.querySelector('.verify-button').disabled");
+          assert.ok(!(await text()).includes(download.sha256), "Never reuse the previous file's result");
+          await run("document.querySelector('.verify-button').click()");
+          const hasDigest = status === "match" || status === "mismatch";
+          selection.resolve(hasDigest ? { status, ...download } : { status });
+          await waitFor(`document.querySelector('.receipt')?.dataset.status === '${status}' && !document.querySelector('.verify-button').disabled`);
+          const receipt = await run("document.querySelector('.receipt').innerText");
+          assert.ok(receipt.includes(expected), receipt);
+          assert.equal(receipt.includes(download.name), hasDigest);
+          assert.equal(receipt.includes(download.sha256), hasDigest);
+        }
+        assert.deepEqual(verificationRequests, [[], [], [], [], []], "One native chooser per check, with no renderer-controlled arguments");
+        assert.equal(actions.length, 4, "Verification must not open anything or start an update");
+        console.log("PASS: build details and optional local download verification with all five results");
         window.webContents.setZoomFactor(1);
-        for (const [width, height] of [[800, 436], [520, 320]]) {
+        for (const [width, height] of [[800, 436], [520, 320], [360, 360]]) {
           window.setContentSize(width, height);
           await new Promise(resolve => setTimeout(resolve, 120));
           const result = await window.webContents.executeJavaScript(`(() => {
@@ -159,9 +240,18 @@ if (!process.versions.electron) {
             const search = document.querySelector('[aria-label="Search settings"]').getBoundingClientRect();
             const content = document.querySelector('.content');
             const viewport = content.getBoundingClientRect();
-            return {title: title.top, below: search.top >= title.bottom, inside:search.bottom <= viewport.bottom && viewport.bottom <= innerHeight + 1};
+            const about = document.querySelector('.about-tab');
+            content.scrollTop = 0;
+            const top = about.getBoundingClientRect().top;
+            const fits = content.scrollWidth <= content.clientWidth + 1 && about.scrollWidth <= about.clientWidth + 1;
+            content.scrollTop = content.scrollHeight;
+            const bottom = about.querySelector('.receipt code').getBoundingClientRect().bottom;
+            return {
+              title: title.top, below: search.top >= title.bottom, inside: search.bottom <= viewport.bottom && viewport.bottom <= innerHeight + 1,
+              fits, reachable: top >= search.bottom && bottom <= viewport.bottom + 1
+            };
           })()`);
-          assert.ok(result.title >= 0 && result.below && result.inside, `Settings fit at ${width} × ${height}: ${JSON.stringify(result)}`);
+          assert.ok(result.title >= 0 && result.below && result.inside && result.fits && result.reachable, `Settings fit at ${width} × ${height}: ${JSON.stringify(result)}`);
         }
         console.log("PASS: Vite-built Settings navigation, ten EQ bands, preset persistence and layout at 80% scale with the sandbox preload");
         clearTimeout(timeout);

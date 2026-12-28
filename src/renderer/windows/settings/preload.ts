@@ -11,6 +11,8 @@ const store = new Store<SettingsSnapshot>();
 const memoryStore = new MemoryStore<MemoryStoreSchema>();
 
 contextBridge.exposeInMainWorld("ytmd", {
+  runtime: { electron: process.versions.electron, platform: process.platform, arch: process.arch },
+  verifyDownload: () => ipcRenderer.invoke("app:verifyDownload"),
   isDarwin: process.platform === "darwin",
   isLinux: process.platform === "linux",
   isWindows: process.platform === "win32",

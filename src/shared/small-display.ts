@@ -9,6 +9,8 @@ export type SmallDisplayPlayer = {
   buffering: boolean;
   live: boolean;
   adPlaying: boolean;
+  autoSkipAds: boolean;
+  adMuted: boolean;
   liked: boolean;
   repeatMode: number;
   duration: number;
@@ -58,6 +60,8 @@ export const EMPTY_SMALL_DISPLAY_PLAYER: SmallDisplayPlayer = {
   buffering: false,
   live: false,
   adPlaying: false,
+  autoSkipAds: true,
+  adMuted: false,
   liked: false,
   repeatMode: 0,
   duration: 0,

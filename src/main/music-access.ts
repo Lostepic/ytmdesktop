@@ -56,7 +56,7 @@ export function musicSettings({ state, appearance, playback, shortcuts }: Readon
   return {
     state: { lastUrl, lastVideoId, lastPlaylistId, lastVideoProgress },
     appearance: { smallDisplayMode, alwaysShowVolumeSlider, centeredPlayerControls, themePreset, compactMode },
-    playback: { continueWhereYouLeftOff: playback.continueWhereYouLeftOff, equalizer: playback.equalizer },
+    playback: { autoSkipAds: playback.autoSkipAds ?? true, continueWhereYouLeftOff: playback.continueWhereYouLeftOff, equalizer: playback.equalizer },
     shortcuts: { volumeDelta: shortcuts.volumeDelta }
   };
 }

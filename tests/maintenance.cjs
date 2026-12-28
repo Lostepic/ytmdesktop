@@ -83,6 +83,7 @@ function state(progress, overrides = {}) {
     integrations: { companionServerAuthTokens: "private" }, shortcuts: { playPause: "private", volumeDelta: 7 }, playback: {}
   });
   assert.equal(shared.shortcuts.volumeDelta, 7);
+  assert.equal(shared.playback.autoSkipAds, true, "existing profiles enable auto-skip without a migration");
   assert.ok(!JSON.stringify(shared).includes("private"));
   const { settingsSnapshot, mergeSettings, individualSettings } = await load("settings-access.ts");
   const current = {
@@ -100,8 +101,82 @@ function state(progress, overrides = {}) {
   });
   assert.deepEqual(Object.keys(change), ["integrations"]);
   assert.deepEqual({ ...change.integrations }, { ...current.integrations, companionServerEnabled: false });
+  const adDefaults = { blockAds: false, autoMuteAds: true, autoSkipAds: true };
+  const preferences = { blockAds: true, autoMuteAds: false, autoSkipAds: false };
+  const optedOut = mergeSettings(current, { ...current, playback: adDefaults }, { playback: preferences });
+  assert.deepEqual({ ...optedOut.playback }, preferences);
+  assert.equal(musicSettings({ ...current, ...optedOut }).playback.autoSkipAds, false);
+  assert.equal(musicSettings({ ...current, ...optedOut }).playback.blockAds, undefined);
+  assert.equal(musicSettings({ ...current, ...optedOut }).playback.autoMuteAds, undefined);
   console.log("PASS: Settings snapshots omit secrets; stale writes preserve new credentials");
   console.log("PASS: strict navigation, external links and limited player settings");
+
+  const fs = require("node:fs");
+  const downloads = fs.mkdtempDisposableSync(path.join(require("node:os").tmpdir(), "ytmd-check-"));
+  try {
+    const file = Buffer.alloc(330000, 42);
+    const sha256 = require("node:crypto").createHash("sha256").update(file).digest("hex");
+    const asset = { digest: "sha256:" + sha256, size: file.length };
+    const release = { tag_name: "v3.5.7", draft: false, prerelease: false, assets: [] };
+    const lookups = [];
+    const { verifyDownload } = await load("verify-download.ts", async (url, options) => {
+      lookups.push({ url, redirect: options.redirect, credentials: options.credentials, body: options.body });
+      return { ok: true, json: () => release };
+    });
+    const verify = name => verifyDownload(path.join(downloads.path, name), "Lostepic/ytmdesktop");
+    assert.equal((await verify("random.exe")).status, "unsupported");
+    assert.equal(lookups.length, 0);
+    const setup = "YTM Desktop-3.5.7 Setup.exe";
+    for (const name of [
+      "YTM.Desktop-darwin-arm64-3.5.7.zip", "YTM.Desktop-darwin-x64-3.5.7.zip",
+      "youtube-music-desktop-app_3.5.7_amd64.deb", "youtube-music-desktop-app-3.5.7-1.x86_64.rpm", setup
+    ]) {
+      fs.writeFileSync(path.join(downloads.path, name), file);
+      release.assets = [{ ...asset, name: name.replaceAll(" ", ".") }];
+      const receipt = await verify(name);
+      assert.deepEqual({ ...receipt }, { status: "match", name: release.assets[0].name, sha256 });
+      assert.deepEqual(lookups.at(-1), {
+        url: "https://api.github.com/repos/Lostepic/ytmdesktop/releases/tags/v3.5.7", redirect: "error", credentials: "omit", body: undefined
+      });
+    }
+    // Simulate a replacement during hashing without relying on scheduler timing or symlink privileges.
+    const info = fs.statSync(path.join(downloads.path, setup), { bigint: true });
+    let entry = info, reads = 0, closed = false;
+    const handle = {
+      stat: async () => info,
+      read: async (buffer, offset, length) => {
+        entry = { ...info, ino: info.ino + 1n, isFile: () => true };
+        file.copy(buffer, offset, reads, reads + length);
+        reads += length;
+        return { bytesRead: length };
+      },
+      close: async () => { closed = true; }
+    };
+    const simulated = await load("verify-download.ts", async () => ({ ok: true, json: () => release }), {
+      require: name => name === "node:fs/promises" ? { open: async () => handle, lstat: async () => entry } : require(name)
+    });
+    const check = () => simulated.verifyDownload(setup, "Lostepic/ytmdesktop");
+    assert.equal((await check()).status, "unsupported", "Never report a match for a replaced path");
+    assert.equal(reads, file.length);
+    assert.ok(closed);
+    entry = { ...info, isFile: () => false };
+    assert.equal((await check()).status, "unsupported", "Reject linked downloads");
+    assert.equal(reads, file.length, "Do not read a link target");
+    file[260000] = 0;
+    fs.writeFileSync(path.join(downloads.path, setup), file);
+    assert.equal((await verify(setup)).status, "mismatch", "Detect even a single changed byte");
+    release.draft = true;
+    assert.equal((await verify(setup)).status, "unavailable");
+    release.draft = false;
+    release.assets.push(release.assets[0]);
+    assert.equal((await verify(setup)).status, "unavailable", "Ambiguous release files cannot pass");
+    release.assets.pop();
+    release.assets[0].digest = null;
+    assert.equal((await verify(setup)).status, "unavailable", "Missing checksums cannot pass");
+    console.log("PASS: local download verification for all five packages; modified and ambiguous files rejected");
+  } finally {
+    downloads.remove();
+  }
 
   const deadlines = new Map();
   const clock = {
@@ -195,6 +270,10 @@ function state(progress, overrides = {}) {
   assert.equal(playerStore.getState().volume, 45);
   assert.equal(playerStore.getState().muted, true);
   assert.equal(playerStore.getState().adPlaying, true);
+  playerStore.clearAd();
+  assert.equal(playerStore.getState().adPlaying, false);
+  assert.equal(playerStore.getState().muted, true);
+  assert.equal(playerStore.getQueue(), initialQueue);
   playerStore.updateFromStore({ ...queue, items: [] }, "LIKE", 45, false, false);
   assert.notEqual(playerStore.getQueue(), initialQueue);
   assert.equal(playerStore.getQueue().items.length, 0);
@@ -202,7 +281,38 @@ function state(progress, overrides = {}) {
   assert.equal(playerStore.getQueue(), null);
   console.log("PASS: unchanged player queues retain identity; replacements and clears still propagate");
 
-  const { smallDisplayQueue } = await load("small-display.ts");
+  const { smallDisplayQueue, smallDisplaySnapshot } = await load("small-display.ts");
+  const ad = state(10, { adPlaying: true });
+  assert.equal(smallDisplaySnapshot(ad).autoSkipAds, true);
+  assert.equal(smallDisplaySnapshot(ad, false).autoSkipAds, false);
+  assert.equal(smallDisplaySnapshot(ad, false).adPlaying, true);
+  assert.equal(smallDisplaySnapshot(ad, false, true).adMuted, true);
+  assert.equal(smallDisplaySnapshot(ad, true, false).adMuted, false);
+  assert.equal(smallDisplaySnapshot(state(12), true, true).adMuted, false);
+  const { AdMute } = await load("ad-protection.ts");
+  const adMute = new AdMute();
+  const audioView = () => ({
+    muted: false, destroyed: false,
+    isDestroyed() { return this.destroyed; },
+    isAudioMuted() { assert.ok(!this.destroyed); return this.muted; },
+    setAudioMuted(value) { assert.ok(!this.destroyed); this.muted = value; }
+  });
+  const firstView = audioView();
+  const secondView = audioView();
+  adMute.sync(firstView, true);
+  adMute.sync(firstView, false);
+  assert.equal(firstView.muted, false, "Turning off auto-mute during an ad restores sound");
+  adMute.sync(firstView, true);
+  adMute.sync(secondView, true);
+  assert.equal(firstView.muted, false, "Release the previous music view");
+  assert.equal(secondView.muted, true);
+  adMute.reset();
+  assert.equal(secondView.muted, false, "Navigating away from an ad restores sound");
+  adMute.sync(secondView, true);
+  secondView.destroyed = true;
+  adMute.reset();
+  assert.equal(adMute.active, false);
+  console.log("PASS: ad mute releases on opt-out, view replacement, navigation and destruction");
   const tracks = Array.from({ length: 137 }, (_, index) => ({ videoId: "song-" + index }));
   const longQueue = { queue: { items: tracks.slice(0, 97), automixItems: tracks.slice(97), selectedItemIndex: 85 } };
   const middle = smallDisplayQueue(longQueue);
@@ -316,6 +426,14 @@ function state(progress, overrides = {}) {
   pending[0]({ ok: true, json: async () => [{ UUID: "stale-segment" }] });
   await oldLookup;
   assert.equal(sponsor.segments[0].UUID, "new-segment");
+  const commands = [];
+  sponsor.view = () => ({ webContents: { send: (...args) => commands.push(args) } });
+  await sponsor.onState(state(12, { adPlaying: true, videoDetails: { id: "advertisement" } }));
+  assert.equal(sponsor.currentVideoId, "new");
+  assert.equal(pending.length, 2, "an ad must not start a SponsorBlock lookup");
+  assert.equal(commands.length, 0);
+  await sponsor.onState(state(12, { videoDetails: { id: "new" } }));
+  assert.deepEqual(commands, [["remoteControl:execute", "seekTo", 20.05]], "resume SponsorBlock only on music");
   console.log("PASS: late SponsorBlock responses cannot replace the current track's segments");
 
   {

@@ -373,6 +373,12 @@ class PlayerStateStore {
     this.eventEmitter.emit("stateChanged", this.getState());
   }
 
+  public clearAd() {
+    if (!this.adPlaying) return;
+    this.adPlaying = false;
+    this.eventEmitter.emit("stateChanged", this.getState());
+  }
+
   public updateFromStore(
     queueState: YTMPlayerQueue | null | undefined,
     likeStatus: YTMLikeStatus | null,

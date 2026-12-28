@@ -76,31 +76,10 @@ jobs:
       - name: Build Windows and Linux installers
         if: runner.os != 'macOS'
         run: yarn make --arch ${{ matrix.arch }}
-      - name: Check Windows installer contents and signing status
-        if: runner.os == 'Windows'
-        run: yarn test:windows-installer
-      - name: Verify packaged Windows startup
-        if: runner.os == 'Windows'
-        run: yarn test:windows-startup
       - name: Build, verify, and archive macOS application
         if: runner.os == 'macOS'
         run: bash config/package-macos.sh "${{ matrix.arch }}"
-      - name: Prepare Electron for built-bundle tests
-        shell: bash
-        run: |
-          node node_modules/electron/install.js
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            sudo chown root:root node_modules/electron/dist/chrome-sandbox
-            sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-          fi
-      - name: Test compiled entry points and sandboxed player controls
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            xvfb-run --auto-servernum yarn test:built
-          else
-            yarn test:built
-          fi
+      - uses: ./.github/actions/check-package
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.artifact }}

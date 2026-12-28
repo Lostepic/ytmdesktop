@@ -3,3 +3,9 @@ export type WindowsEventArguments = {
   maximized: boolean;
   fullscreen: boolean;
 };
+
+export type DownloadCheck = {
+  status: "match" | "mismatch" | "unavailable" | "unsupported" | "cancelled";
+  name?: string;
+  sha256?: string;
+};

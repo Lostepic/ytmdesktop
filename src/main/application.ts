@@ -24,10 +24,12 @@ import path from "path";
 import fs from "fs/promises";
 import { installedWindowsApp } from "./windows-install";
 import { createUpdater } from "./updates";
+import { verifyDownload } from "./verify-download";
 import { listPluginManifests } from "./plugin-manifests";
 import { individualSettings, mergeSettings, settingsSnapshot } from "./settings-access";
 import { listCompanions, revokeCompanion } from "./integrations/companion-server/api-shared/auth";
 import { externalMusicLink, isMusicPage, musicNavigation, musicSettings, redactDiagnosticURLs } from "./music-access";
+import { AdMute, setAdBlocking } from "./ad-protection";
 
 import MemoryStore, { expirePairing } from "./memory-store";
 import playerStateStore, { PlayerState, VideoState } from "./player-state-store";
@@ -64,7 +66,8 @@ const isDarwin = process.platform === "darwin";
 let applicationExited = false;
 let applicationQuitting = false;
 const installedOnWindows = installedWindowsApp(app);
-const repositoryUrl = `https://github.com/${YTMD_UPDATE_FEED_OWNER}/${YTMD_UPDATE_FEED_REPOSITORY}`;
+const repository = `${YTMD_UPDATE_FEED_OWNER}/${YTMD_UPDATE_FEED_REPOSITORY}`;
+const repositoryUrl = `https://github.com/${repository}`;
 const releasesUrl = `${repositoryUrl}/releases/latest`;
 
 // Match the AppUserModelID on the installed Squirrel shortcut for Windows notifications.
@@ -177,6 +180,7 @@ let mainWindow: BrowserWindow = null;
 let preCompactBounds: Electron.Rectangle | null = null;
 let settingsWindow: BrowserWindow = null;
 let ytmView: WebContentsView = null;
+const adMute = new AdMute();
 let smallDisplayBrowsing = false;
 let lastSmallDisplayState = "";
 let smallDisplayQueueOpen = false;
@@ -328,6 +332,9 @@ const defaultSettings: StoreSchema = {
     smallDisplayMode: false
   },
   playback: {
+    blockAds: false,
+    autoSkipAds: true,
+    autoMuteAds: true,
     continueWhereYouLeftOff: true,
     continueWhereYouLeftOffPaused: true,
     enableSpeakerFill: false,
@@ -434,6 +441,8 @@ store.onDidAnyChange(async (newState, oldState) => {
   if (ytmView && !ytmView.webContents.isDestroyed() && isMusicPage(ytmView.webContents.getURL())) {
     ytmView.webContents.send("settings:stateChanged", musicSettings(newState), musicSettings(oldState));
   }
+  const muteChanged = newState.playback.autoMuteAds !== oldState.playback.autoMuteAds;
+  if (muteChanged) adMute.sync(ytmView?.webContents, newState.playback.autoMuteAds !== false && playerStateStore.getState().adPlaying);
   if (
     mainWindow &&
     (newState.appearance.smallDisplayMode !== oldState.appearance.smallDisplayMode || newState.appearance.themePreset !== oldState.appearance.themePreset)
@@ -445,6 +454,8 @@ store.onDidAnyChange(async (newState, oldState) => {
     }
     sendSmallDisplayPresentation();
     publishSmallDisplayState(true);
+  } else if (muteChanged || newState.playback.autoSkipAds !== oldState.playback.autoSkipAds) {
+    publishSmallDisplayState();
   }
 
   // Setting start on boot in development tends to cause a blank electron executable to start on boot so let's never set that
@@ -562,6 +573,8 @@ if (store.get("playback").enableSpeakerFill) {
 }
 
 function saveState() {
+  // An ad has its own timeline. Preserve the last saved music position.
+  if (playerStateStore.getState().adPlaying) return;
   const currentState = store.get("state");
   const nextState = {
     ...currentState,
@@ -972,7 +985,12 @@ const createYTMView = (): void => {
       );
     }
   });
-  ytmView.webContents.on("did-navigate", ytmViewNavigated);
+  ytmView.webContents.on("did-navigate", () => {
+    if (view !== ytmView) return;
+    // A new document cannot send the previous player's ad-end event.
+    resetAdPlayback();
+    ytmViewNavigated();
+  });
   ytmView.webContents.on("did-navigate-in-page", ytmViewNavigated);
   ytmView.webContents.on("enter-html-full-screen", () => {
     if (mainWindow) {
@@ -1141,9 +1159,13 @@ function sendSmallDisplayPresentation(): void {
   scheduleYTMViewBoundsUpdate();
 }
 
+function currentSmallDisplayPlayer() {
+  return smallDisplaySnapshot(playerStateStore.getState(), store.get("playback.autoSkipAds"), adMute.active);
+}
+
 function publishSmallDisplayState(force = false): void {
   if (!store.get("appearance.smallDisplayMode") || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
-  const snapshot = smallDisplaySnapshot(playerStateStore.getState());
+  const snapshot = currentSmallDisplayPlayer();
   snapshot.progress = Math.floor(snapshot.progress);
   const key = JSON.stringify(snapshot);
   if (!force && key === lastSmallDisplayState) return;
@@ -1174,6 +1196,11 @@ function scheduleYTMViewBoundsUpdate(): void {
   });
 }
 
+function resetAdPlayback(): void {
+  adMute.reset();
+  playerStateStore.clearAd();
+}
+
 function disposeYTMView(): void {
   clearMusicLoadTimeout();
   if (ytmRecoveryTimer) {
@@ -1184,6 +1211,7 @@ function disposeYTMView(): void {
 
   const view = ytmView;
   ytmView = null;
+  resetAdPlayback();
   if (ytmViewAttached && mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
   ytmViewAttached = false;
   if (!view.webContents.isDestroyed()) view.webContents.close();
@@ -1405,7 +1433,7 @@ app.on("ready", async () => {
   });
   ipcMain.handle("smallDisplay:getState", event => {
     if (!senderIs(event, mainWindow)) return null;
-    return smallDisplaySnapshot(playerStateStore.getState());
+    return currentSmallDisplayPlayer();
   });
   ipcMain.on("smallDisplay:setMode", (event, enabled) => {
     if (!senderIs(event, mainWindow) || typeof enabled !== "boolean") return;
@@ -1775,6 +1803,7 @@ app.on("ready", async () => {
     if (!senderIs(event, ytmView) || !Number.isFinite(volume) || volume < 0 || volume > 100) return;
 
     try {
+      adMute.sync(event.sender, adPlaying === true && store.get("playback.autoMuteAds") !== false);
       playerStateStore.updateFromStore(queue, likeStatus, volume, muted, adPlaying);
     } catch (error) {
       log.warn("Ignored malformed player state from the music view", error instanceof Error ? error.message : error);
@@ -1894,6 +1923,26 @@ app.on("ready", async () => {
     return app.getVersion();
   });
 
+  // The trusted Settings window can request a picker, never supply a path.
+  let verifyingDownload = false;
+  ipcMain.handle("app:verifyDownload", async event => {
+    if (!senderIs(event, settingsWindow) || verifyingDownload) return { status: "cancelled" };
+    verifyingDownload = true;
+    try {
+      const { canceled, filePaths } = await dialog.showOpenDialog(settingsWindow, {
+        title: "Verify a YTM Desktop download",
+        properties: ["openFile", "noResolveAliases", "dontAddToRecent"],
+        filters: [{ name: "YTM Desktop downloads", extensions: ["exe", "zip", "deb", "rpm"] }]
+      });
+      if (canceled || filePaths.length !== 1 || !senderIs(event, settingsWindow)) return { status: "cancelled" };
+      return await verifyDownload(filePaths[0], repository);
+    } catch {
+      return { status: "unavailable" };
+    } finally {
+      verifyingDownload = false;
+    }
+  });
+
   ipcMain.on("app:openRepository", event => {
     if (!senderIs(event, settingsWindow)) return;
 
@@ -1920,6 +1969,10 @@ app.on("ready", async () => {
   log.info("Setup IPC handlers");
 
   const musicSession = session.fromPartition(app.isPackaged ? "persist:ytmview" : "persist:ytmview-dev");
+  if (store.get("playback.blockAds") === true) setAdBlocking(musicSession, true);
+  store.onDidChange("playback", (current, previous) => {
+    if (current.blockAds !== previous.blockAds) setAdBlocking(musicSession, current.blockAds === true);
+  });
   musicSession.setPermissionCheckHandler(
     (contents, permission, origin) => !!ytmView && contents === ytmView.webContents && permission === "fullscreen" && isMusicPage(origin)
   );

@@ -1,4 +1,4 @@
-import { WindowsEventArguments } from "~shared/types";
+import { DownloadCheck, WindowsEventArguments } from "~shared/types";
 import Store from "../store-ipc/store";
 import { SettingsSnapshot, MemoryStoreSchema } from "~shared/store/schema";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
@@ -9,6 +9,8 @@ declare global {
   interface Window {
     ytmd: {
       // Settings specific
+      runtime: { electron: string; platform: string; arch: string };
+      verifyDownload(): Promise<DownloadCheck>;
       isDarwin: boolean;
       isLinux: boolean;
       isWindows: boolean;

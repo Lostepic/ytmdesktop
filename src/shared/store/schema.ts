@@ -36,6 +36,9 @@ export type StoreSchema = {
     smallDisplayMode: boolean;
   };
   playback: {
+    blockAds: boolean;
+    autoSkipAds: boolean;
+    autoMuteAds: boolean;
     continueWhereYouLeftOff: boolean;
     continueWhereYouLeftOffPaused: boolean;
     enableSpeakerFill: boolean;

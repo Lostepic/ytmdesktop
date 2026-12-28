@@ -27,7 +27,7 @@ export function smallDisplayQueue(state: PlayerState, requestedIndex?: number): 
   return { items, start, hasMore: limit < size };
 }
 
-export function smallDisplaySnapshot(state: PlayerState): SmallDisplayPlayer {
+export function smallDisplaySnapshot(state: PlayerState, autoSkipAds = true, adMuted = false): SmallDisplayPlayer {
   const details = state.videoDetails;
   const finite = (value: number, fallback = 0) => (Number.isFinite(value) ? value : fallback);
   const duration = Math.max(0, finite(details?.durationSeconds));
@@ -43,6 +43,8 @@ export function smallDisplaySnapshot(state: PlayerState): SmallDisplayPlayer {
     buffering: state.trackState === 2,
     live: details?.isLive === true,
     adPlaying: state.adPlaying === true,
+    autoSkipAds,
+    adMuted: state.adPlaying === true && adMuted,
     liked: details?.likeStatus === 2,
     repeatMode: state.queue?.repeatMode ?? 0,
     duration,

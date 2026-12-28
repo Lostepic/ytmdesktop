@@ -1,0 +1,33 @@
+name: Check packaged application
+description: Verify native distributables, runtime safeguards and the actual compiled UI on each platform.
+runs:
+  using: composite
+  steps:
+    - name: Check Windows installer contents and signing status
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: ./tests/windows-installer.ps1 -RequireSigning:($env:HAS_WINDOWS_CERTIFICATE -eq 'true')
+    - name: Verify packaged Windows startup
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: yarn test:windows-startup
+    - name: Check Debian and RPM packages
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        if ! command -v cpio >/dev/null || ! command -v rpm2cpio >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y cpio rpm2cpio
+        fi
+        bash tests/linux-packages.sh
+    - name: Test compiled entry points and sandboxed player controls
+      shell: bash
+      run: |
+        node node_modules/electron/install.js
+        if [ "${{ runner.os }}" = "Linux" ]; then
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          xvfb-run --auto-servernum yarn test:built
+        else
+          yarn test:built
+        fi

@@ -1,10 +1,6 @@
 (function () {
   const ytmStore = window.__YTMD_HOOK__.ytmStore;
 
-  let ytmdControlButtons = {};
-
-  let currentVideoId = "";
-
   let libraryFeedbackDefaultToken = "";
   let libraryFeedbackToggledToken = "";
 
@@ -74,6 +70,9 @@
     focused: false,
     iconPosition: "icon-only",
     onTap: function () {
+      // Resolve at the gesture, not from a second listener on a possibly retired player.
+      const currentVideoId = window.__YTMD_PLAYER__.getPlayerApi()?.getPlayerResponse?.()?.videoDetails?.videoId;
+      if (!currentVideoId) return;
       var closePopupEvent = {
         bubbles: true,
         cancelable: false,
@@ -148,17 +147,11 @@
   };
   libraryButton.insertAdjacentElement("afterend", playlistButton);
 
-  window.__YTMD_PLAYER__.getPlayerApi().addEventListener("onVideoDataChange", event => {
-    if (event.playertype === 1 && (event.type === "dataloaded" || event.type === "dataupdated")) {
-      currentVideoId = window.__YTMD_PLAYER__.getPlayerApi().getPlayerResponse().videoDetails.videoId;
-    }
-  });
-
   let rightControls = document.querySelector("ytmusic-app-layout>ytmusic-player-bar").querySelector(".right-controls-buttons");
   let sleepTimerButton = document.createElement("yt-icon-button");
 
   let sleepTimerIcon = document.createElement("yt-icon");
-  sleepTimerIcon.set("icon", "TIMER");
+  sleepTimerIcon.set?.("icon", "TIMER");
   sleepTimerButton.appendChild(sleepTimerIcon);
 
   sleepTimerButton.setAttribute("title", "Sleep timer off");
@@ -331,7 +324,7 @@
       })
     );
   };
-  rightControls.querySelector(".shuffle").insertAdjacentElement("afterend", sleepTimerButton);
+  rightControls?.querySelector(".shuffle")?.insertAdjacentElement("afterend", sleepTimerButton);
 
   const humanizeTime = time => {
     // This is just a hacked together function to provide a humanization for the sleep timer. It serves no purpose outside that and isn't some complicated humanizer
@@ -342,8 +335,8 @@
   };
 
   window.addEventListener("yt-action", e => {
-    if (e.detail.actionName === "yt-service-request") {
-      if (e.detail.args[1].ytmdSleepTimerServiceEndpoint) {
+    if (e.detail?.actionName === "yt-service-request") {
+      if (e.detail.args?.[1]?.ytmdSleepTimerServiceEndpoint) {
         if (sleepTimerTimeout !== null) {
           clearTimeout(sleepTimerTimeout);
           sleepTimerTimeout = null;
@@ -485,78 +478,45 @@
     }
   });
 
-  ytmStore.subscribe(() => {
-    let state = ytmStore.getState();
+  // The music store also fires for progress, browsing and volume changes. Coalesce
+  // bursts and only repaint controls when their own state actually changed.
+  let pending;
+  let lastIcon;
+  function refreshLibrary() {
+    pending = undefined;
+    const element = document.querySelector("ytmusic-player-bar");
+    const bar = element?.getMenuRenderer ? element : window.__YTMD_PLAYER__.getController(element);
+    const menu = bar?.getMenuRenderer?.();
+    const toggle = menu?.items?.find(item =>
+      ["BOOKMARK_BORDER", "BOOKMARK"].includes(item?.toggleMenuServiceItemRenderer?.defaultIcon?.iconType)
+    )?.toggleMenuServiceItemRenderer;
+    libraryFeedbackDefaultToken = toggle?.defaultServiceEndpoint?.feedbackEndpoint?.feedbackToken;
+    libraryFeedbackToggledToken = toggle?.toggledServiceEndpoint?.feedbackEndpoint?.feedbackToken;
+    playlistButton.classList.toggle("hidden", !menu);
+    const available = !!libraryFeedbackDefaultToken && !!libraryFeedbackToggledToken;
+    libraryButton.classList.toggle("hidden", !available);
+    if (!available || !libraryButton.setters?.data || !libraryButton.setters?.iconName) return;
 
-    // Update library button for current data
-    const currentMenu = document.querySelector("ytmusic-app-layout>ytmusic-player-bar").getMenuRenderer();
-    if (currentMenu) {
-      if (playlistButton.classList.contains("hidden")) {
-        playlistButton.classList.remove("hidden");
-      }
-
-      let foundLibraryButton = false;
-      for (let i = 0; i < currentMenu.items.length; i++) {
-        const item = currentMenu.items[i];
-        if (item.toggleMenuServiceItemRenderer) {
-          if (
-            item.toggleMenuServiceItemRenderer.defaultIcon.iconType === "BOOKMARK_BORDER" ||
-            item.toggleMenuServiceItemRenderer.defaultIcon.iconType === "BOOKMARK"
-          ) {
-            foundLibraryButton = true;
-            libraryFeedbackDefaultToken = item.toggleMenuServiceItemRenderer.defaultServiceEndpoint.feedbackEndpoint.feedbackToken;
-            libraryFeedbackToggledToken = item.toggleMenuServiceItemRenderer.toggledServiceEndpoint.feedbackEndpoint.feedbackToken;
-
-            if (
-              state.toggleStates.feedbackToggleStates[libraryFeedbackDefaultToken] !== undefined &&
-              state.toggleStates.feedbackToggleStates[libraryFeedbackDefaultToken] !== null
-            ) {
-              libraryButtonData.toggled = state.toggleStates.feedbackToggleStates[libraryFeedbackDefaultToken];
-              libraryButton.setters.data(libraryButtonData);
-            } else {
-              libraryButtonData.toggled = false;
-              libraryButton.setters.data(libraryButtonData);
-            }
-
-            // Dev note 2/12/26: I think this if check got reversed the comments are probably outdated. Didn't bother investigating further to update comments
-            if (item.toggleMenuServiceItemRenderer.defaultIcon.iconType === "BOOKMARK_BORDER") {
-              // Default value is saved to library (false == remove from library, true == add to library)
-              if (libraryButtonData.toggled) {
-                libraryButton.setters.iconName("yt-sys-icons:library_saved");
-              } else {
-                libraryButton.setters.iconName("yt-sys-icons:library_add");
-              }
-            } else if (item.toggleMenuServiceItemRenderer.defaultIcon.iconType === "BOOKMARK") {
-              // Default value is add to library (false == add to library, true == remove from library)
-              if (libraryButtonData.toggled) {
-                libraryButton.setters.iconName("yt-sys-icons:library_add");
-              } else {
-                libraryButton.setters.iconName("yt-sys-icons:library_saved");
-              }
-            }
-            break;
-          }
-        }
-      }
-
-      if (!foundLibraryButton) {
-        if (!libraryButton.classList.contains("hidden")) {
-          libraryButton.classList.add("hidden");
-        }
-      } else {
-        if (libraryButton.classList.contains("hidden")) {
-          libraryButton.classList.remove("hidden");
-        }
-      }
-    } else {
-      if (!libraryButton.classList.contains("hidden")) {
-        libraryButton.classList.add("hidden");
-      }
-      if (!playlistButton.classList.contains("hidden")) {
-        playlistButton.classList.add("hidden");
-      }
-    }
+    const toggled = ytmStore.getState().toggleStates?.feedbackToggleStates?.[libraryFeedbackDefaultToken] === true;
+    const saved = (toggle.defaultIcon.iconType === "BOOKMARK") !== toggled;
+    const icon = saved ? "yt-sys-icons:library_saved" : "yt-sys-icons:library_add";
+    if (lastIcon === icon && libraryButtonData.toggled === toggled) return;
+    libraryButtonData.toggled = toggled;
+    libraryButton.setters.data(libraryButtonData);
+    libraryButton.setters.iconName(icon);
+    lastIcon = icon;
+  }
+  const unsubscribe = ytmStore.subscribe(() => {
+    pending ??= setTimeout(refreshLibrary, 0);
   });
-
-  ytmdControlButtons.libraryButton = libraryButton;
+  refreshLibrary();
+  window.addEventListener(
+    "pagehide",
+    () => {
+      clearTimeout(pending);
+      clearTimeout(sleepTimerTimeout);
+      if (typeof unsubscribe === "function") unsubscribe();
+    },
+    { once: true }
+  );
 });

@@ -20,10 +20,12 @@ import toggleDislikeScript from "./scripts/toggledislike.script?raw";
 import playerCompatibilityScript from "./scripts/playercompatibility.script?raw";
 import { suppressRestoredPlaybackCoachmark } from "./playback-coachmark";
 import { EqualizerController } from "./equalizer";
+import { AdSkipController } from "./ad-skip";
 import { installDragScroll } from "../drag-scroll";
 
 const topLevelHttps = window === window.top && location.protocol === "https:";
 const musicPage = topLevelHttps && location.host === "music.youtube.com";
+const adSkip = musicPage ? new AdSkipController() : null;
 const isIdentifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const likeState = (value: unknown) => (value === "LIKE" || value === "DISLIKE" || value === "INDIFFERENT" ? value : "UNKNOWN");
@@ -61,6 +63,7 @@ if (musicPage) {
       )
         return;
       ipcRenderer.send("ytmView:storeStateChanged", queue, likeState(like), volume, muted === true, adPlaying === true);
+      adSkip.setPlaying(adPlaying === true);
     },
     sendCreatePlaylistObservation: (playlist: unknown) => {
       if (isRecord(playlist) && isIdentifier(playlist.id) && typeof playlist.title === "string") {
@@ -447,22 +450,33 @@ async function hideChromecastButton() {
   )();
 }
 
-async function hookPlayerApiEvents() {
-  (await webFrame.executeJavaScript(hookPlayerApiEventsScript))();
+async function hookPlayerApiEvents(resume: { id: string; seconds: number } | null) {
+  (await webFrame.executeJavaScript(hookPlayerApiEventsScript))(resume);
 }
 
 function overrideHistoryButtonDisplay() {
   document.querySelector<HTMLElement>("#history-link .history-button")?.style.setProperty("display", "inline-block", "important");
 }
 
-function setCenteredPlayerControls(enabled: boolean) {
-  document.querySelector("ytmusic-app-layout>ytmusic-player-bar")?.classList.toggle("ytmd-centered-player-controls", enabled);
+function applyPlayerControls(appearance: StoreSchema["appearance"]) {
+  const bar = document.querySelector("ytmusic-app-layout>ytmusic-player-bar");
+  bar?.classList.toggle("ytmd-centered-player-controls", appearance.centeredPlayerControls === true);
+  bar?.querySelector("#volume-slider")?.classList.toggle("ytmd-persist-volume-slider", appearance.alwaysShowVolumeSlider === true);
 }
 
-function applyAppearance(themePreset: number, compactMode: boolean) {
-  document.body.classList.remove("ytmd-theme-0", "ytmd-theme-1", "ytmd-theme-2", "ytmd-theme-3");
-  document.body.classList.add(`ytmd-theme-${themePreset ?? 0}`);
-  document.body.classList.toggle("ytmd-compact", compactMode);
+function installTouchBrowse() {
+  return installDragScroll(document, (event, axis) => {
+    const nodes = event.composedPath().filter((node): node is HTMLElement => node instanceof HTMLElement);
+    if (nodes.some(node => node.matches("ytmusic-player-bar, ytmusic-nav-bar, ytmusic-guide-renderer, ytmusic-popup-container"))) return null;
+    return (
+      nodes.find(node => {
+        const style = getComputedStyle(node);
+        return axis === "x"
+          ? node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(style.overflowX)
+          : node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(style.overflowY);
+      }) ?? (axis === "y" ? (document.scrollingElement as HTMLElement | null) : null)
+    );
+  });
 }
 
 function getYTMTextRun(runs: { text: string }[]) {
@@ -514,13 +528,63 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   const store = new Store<StoreSchema>();
   let playerControlsReady = false;
-  // Optional audio processing cannot block player hooks or remote commands.
-  void (async () => {
-    const equalizer = new EqualizerController(document, status => ipcRenderer.send("ytmView:equalizerStatus", status));
-    equalizer.update((await store.get("playback"))?.equalizer);
-    store.onDidAnyChange(state => equalizer.update(state.playback?.equalizer));
-  })().catch(error => console.warn("Equalizer setup failed", error));
+  createStyleSheet();
+  const equalizer = new EqualizerController(document, status => ipcRenderer.send("ytmView:equalizerStatus", status));
+  let removeDrag: (() => void) | undefined;
+  let appearance: StoreSchema["appearance"];
+  let continueWhereYouLeftOff = false;
   let volumeDelta = 10;
+  let disposed = false;
+  // One subscription, with no repeated section reads after player startup.
+  // A live update always wins over an in-flight initial snapshot.
+  function applySettings({ playback, shortcuts, appearance: next }: Pick<StoreSchema, "playback" | "appearance" | "shortcuts">) {
+    if (disposed) return;
+    volumeDelta = Number(shortcuts?.volumeDelta ?? 10);
+    continueWhereYouLeftOff = playback?.continueWhereYouLeftOff === true;
+    adSkip.setEnabled(playback?.autoSkipAds !== false);
+    if (!appearance || next.smallDisplayMode !== appearance.smallDisplayMode) {
+      document.documentElement.classList.toggle("ytmd-small-browse", next.smallDisplayMode === true);
+      if (next.smallDisplayMode) removeDrag ??= installTouchBrowse();
+      else {
+        removeDrag?.();
+        removeDrag = undefined;
+      }
+    }
+    if (!appearance || next.themePreset !== appearance.themePreset) {
+      document.body.classList.remove("ytmd-theme-0", "ytmd-theme-1", "ytmd-theme-2", "ytmd-theme-3");
+      document.body.classList.add(`ytmd-theme-${next.themePreset ?? 0}`);
+    }
+    document.body.classList.toggle("ytmd-compact", next.compactMode === true);
+    if (
+      playerControlsReady &&
+      (next.alwaysShowVolumeSlider !== appearance?.alwaysShowVolumeSlider || next.centeredPlayerControls !== appearance?.centeredPlayerControls)
+    ) {
+      applyPlayerControls(next);
+    }
+    appearance = next;
+    try {
+      equalizer.update(playback?.equalizer);
+    } catch {
+      console.warn("Equalizer setup failed");
+    }
+  }
+  const stopWatching = store.onDidAnyChange(applySettings);
+  const initialSettings = Promise.all([store.get("playback"), store.get("shortcuts"), store.get("appearance")])
+    .then(([playback, shortcuts, appearanceSnapshot]) => {
+      if (!appearance && appearanceSnapshot) applySettings({ playback, shortcuts, appearance: appearanceSnapshot });
+    })
+    .catch(() => console.warn("Music settings unavailable"));
+  window.addEventListener(
+    "pagehide",
+    () => {
+      disposed = true;
+      stopWatching();
+      removeDrag?.();
+      adSkip.setEnabled(false);
+    },
+    { once: true }
+  );
+
   const pendingRemoteCommands: Array<{ command: string; value: unknown }> = [];
   ipcRenderer.on("remoteControl:execute", (_event, command: string, value: unknown) => {
     if (!playerControlsReady) {
@@ -534,45 +598,6 @@ window.addEventListener("DOMContentLoaded", async () => {
       console.warn(`[YTM Desktop] Player command failed: ${command}`);
     });
   });
-
-  // Apply the lightweight visual shell immediately. Player and integration
-  // hooks can finish in the background without exposing an unstyled page.
-  {
-    createStyleSheet();
-    let removeDrag: (() => void) | undefined;
-    const applyTouchBrowse = (enabled: boolean) => {
-      document.documentElement.classList.toggle("ytmd-small-browse", enabled);
-      if (!enabled) {
-        removeDrag?.();
-        removeDrag = undefined;
-        return;
-      }
-      removeDrag ??= installDragScroll(document, (event, axis) => {
-        const nodes = event.composedPath().filter((node): node is HTMLElement => node instanceof HTMLElement);
-        if (nodes.some(node => node.matches("ytmusic-player-bar, ytmusic-nav-bar, ytmusic-guide-renderer, ytmusic-popup-container"))) return null;
-        return (
-          nodes.find(node => {
-            const style = getComputedStyle(node);
-            return axis === "x"
-              ? node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(style.overflowX)
-              : node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(style.overflowY);
-          }) ?? (axis === "y" ? (document.scrollingElement as HTMLElement | null) : null)
-        );
-      });
-    };
-    let settingsReceived = false;
-    store.onDidAnyChange((state, previous) => {
-      if (state.appearance?.smallDisplayMode === previous.appearance?.smallDisplayMode) return;
-      settingsReceived = true;
-      applyTouchBrowse(state.appearance?.smallDisplayMode === true);
-    });
-    void store
-      .get("appearance")
-      .then(appearance => {
-        if (!settingsReceived) applyTouchBrowse(appearance?.smallDisplayMode === true);
-      })
-      .catch(() => {});
-  }
 
   const hooked = await waitForCondition(async () => {
     return (
@@ -607,6 +632,40 @@ window.addEventListener("DOMContentLoaded", async () => {
     return;
   }
 
+  const [integrationScripts, state] = await Promise.all([
+    ipcRenderer.invoke("ytmView:getIntegrationScripts") as Promise<{ [integrationName: string]: { [scriptName: string]: string } }>,
+    store.get("state"),
+    initialSettings
+  ]);
+  if (appearance) applyPlayerControls(appearance);
+  const resume =
+    continueWhereYouLeftOff && isIdentifier(state?.lastVideoId) && Number.isFinite(state.lastVideoProgress) && state.lastVideoProgress > 0
+      ? { id: state.lastVideoId, seconds: state.lastVideoProgress }
+      : null;
+
+  createNavigationMenuArrows();
+  createKeyboardNavigation();
+  await Promise.allSettled([createAdditionalPlayerBarControls(), hideChromecastButton(), hookPlayerApiEvents(resume)]);
+  overrideHistoryButtonDisplay();
+
+  if (continueWhereYouLeftOff && state) {
+    suppressRestoredPlaybackCoachmark();
+    if (!state.lastUrl?.startsWith("https://music.youtube.com/watch") && isIdentifier(state.lastVideoId)) {
+      document.dispatchEvent(
+        new CustomEvent("yt-navigate", {
+          detail: {
+            endpoint: {
+              watchEndpoint: {
+                videoId: state.lastVideoId,
+                playlistId: state.lastPlaylistId
+              }
+            }
+          }
+        })
+      );
+    }
+  }
+
   playerControlsReady = true;
   for (const pendingCommand of pendingRemoteCommands.splice(0)) {
     try {
@@ -615,82 +674,6 @@ window.addEventListener("DOMContentLoaded", async () => {
       // A stale command must not prevent the remaining integrations from loading.
     }
   }
-
-  createNavigationMenuArrows();
-  createKeyboardNavigation();
-  await Promise.allSettled([createAdditionalPlayerBarControls(), hideChromecastButton(), hookPlayerApiEvents()]);
-  overrideHistoryButtonDisplay();
-
-  const [integrationScripts, state, playback, shortcuts, appearance] = await Promise.all([
-    ipcRenderer.invoke("ytmView:getIntegrationScripts") as Promise<{ [integrationName: string]: { [scriptName: string]: string } }>,
-    store.get("state"),
-    store.get("playback"),
-    store.get("shortcuts"),
-    store.get("appearance")
-  ]);
-  const continueWhereYouLeftOff = playback.continueWhereYouLeftOff;
-  volumeDelta = Number(shortcuts.volumeDelta ?? 10);
-  store.onDidAnyChange(newState => {
-    volumeDelta = Number(newState.shortcuts.volumeDelta ?? 10);
-  });
-
-  if (continueWhereYouLeftOff) {
-    // Directly restored watch URLs can show the same hint as navigation below.
-    suppressRestoredPlaybackCoachmark();
-    // The last page the user was on is already a page where it will be playing a song from (no point telling YTM to play it again)
-    if (!state.lastUrl.startsWith("https://music.youtube.com/watch")) {
-      if (state.lastVideoId) {
-        document.dispatchEvent(
-          new CustomEvent("yt-navigate", {
-            detail: {
-              endpoint: {
-                watchEndpoint: {
-                  videoId: state.lastVideoId,
-                  playlistId: state.lastPlaylistId
-                }
-              }
-            }
-          })
-        );
-      }
-    } else {
-      (
-        await webFrame.executeJavaScript(`
-          (function() {
-            window.ytmd.sendVideoData(window.__YTMD_PLAYER__.getPlayerApi().getPlayerResponse().videoDetails, window.__YTMD_PLAYER__.getPlayerApi().getPlaylistId());
-          })
-        `)
-      )();
-    }
-
-    if (state.lastVideoProgress > 0) {
-      const savedProgress = state.lastVideoProgress;
-      (
-        await webFrame.executeJavaScript(`
-          (function(savedProgress) {
-            const playerApi = window.__YTMD_PLAYER__.getPlayerApi();
-            if (!playerApi) return;
-            const restore = () => {
-              playerApi.seekTo(savedProgress);
-              playerApi.removeEventListener("onStateChange", onStateChange);
-            };
-            const onStateChange = state => {
-              if ([1, 2, 3, 5].includes(state)) restore();
-            };
-            playerApi.addEventListener("onStateChange", onStateChange);
-            try { restore(); } catch {}
-          })
-        `)
-      )(savedProgress);
-    }
-  }
-
-  const alwaysShowVolumeSlider = appearance.alwaysShowVolumeSlider;
-  if (alwaysShowVolumeSlider) {
-    document.querySelector("ytmusic-app-layout>ytmusic-player-bar #volume-slider")?.classList.add("ytmd-persist-volume-slider");
-  }
-  setCenteredPlayerControls(appearance.centeredPlayerControls ?? false);
-  applyAppearance(appearance.themePreset ?? 0, appearance.compactMode ?? false);
 
   async function executeRemoteCommand(command: string, value: unknown): Promise<void> {
     switch (command) {
@@ -928,35 +911,6 @@ window.addEventListener("DOMContentLoaded", async () => {
       });
     }
     ipcRenderer.send(`ytmView:getPlaylists:response:${requestId}`, playlists);
-  });
-
-  store.onDidAnyChange(newState => {
-    if (newState.appearance.alwaysShowVolumeSlider) {
-      const volumeSlider = document.querySelector("#volume-slider");
-      if (volumeSlider && !volumeSlider.classList.contains("ytmd-persist-volume-slider")) {
-        volumeSlider.classList.add("ytmd-persist-volume-slider");
-      }
-    } else {
-      const volumeSlider = document.querySelector("#volume-slider");
-      if (volumeSlider?.classList.contains("ytmd-persist-volume-slider")) {
-        volumeSlider.classList.remove("ytmd-persist-volume-slider");
-      }
-    }
-    setCenteredPlayerControls(newState.appearance.centeredPlayerControls ?? false);
-    applyAppearance(newState.appearance.themePreset ?? 0, newState.appearance.compactMode ?? false);
-  });
-
-  ipcRenderer.on("ytmView:refitPopups", async () => {
-    // Update 4/14/2024: Broken until a hook is provided for this
-    /*
-    (
-      await webFrame.executeJavaScript(`
-        (function() {
-          document.querySelector("ytmusic-popup-container").refitPopups_();
-        })
-      `)
-    )();
-    */
   });
 
   ipcRenderer.on("ytmView:executeScript", async (_event, integrationName, scriptName) => {

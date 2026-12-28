@@ -50,6 +50,7 @@ if (!process.versions.electron) {
   const { app, BrowserWindow, ipcMain, session } = require("electron");
   const directory = process.argv[2];
   app.setPath("userData", path.join(directory, "profile"));
+  app.commandLine.appendSwitch("force-device-scale-factor", "1");
   let presentation = { enabled: true, browsing: false, theme: 0 };
   const player = {
     title: "A very long song title that still needs room to breathe (Extended Mix)",
@@ -61,6 +62,8 @@ if (!process.versions.electron) {
     buffering: false,
     live: false,
     adPlaying: false,
+    adMuted: false,
+    autoSkipAds: true,
     liked: false,
     repeatMode: 0,
     duration: 240,
@@ -137,6 +140,22 @@ if (!process.versions.electron) {
       await window.loadFile(path.join(__dirname, "../.vite/renderer/windows/main/index.html"));
       const evaluate = code => window.webContents.executeJavaScript(code);
       const pause = () => new Promise(r => setTimeout(r, 100));
+      // Hidden macOS windows can defer native resizes after capturePage().
+      // Exercise the renderer at exact desktop viewport sizes on every host.
+      const setViewport = async (width, height) => {
+        window.webContents.enableDeviceEmulation({
+          screenPosition: "desktop",
+          viewSize: { width, height },
+          deviceScaleFactor: 1,
+          scale: 1
+        });
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const size = await evaluate("[innerWidth, innerHeight]");
+          if (size[0] === width && size[1] === height) return;
+          await pause();
+        }
+        assert.deepEqual(await evaluate("[innerWidth, innerHeight]"), [width, height], "renderer viewport size");
+      };
       await pause();
       assert.deepEqual(errors, []);
       assert.equal(await evaluate("window.ytmd.smallDisplay.sandboxed && typeof window.require === 'undefined'"), true);
@@ -150,8 +169,7 @@ if (!process.versions.electron) {
         [390, 700],
         [600, 800]
       ]) {
-        window.setContentSize(width, height);
-        await pause();
+        await setViewport(width, height);
         const layout = await evaluate(
           `(()=>{const root=document.querySelector('.small-player'); const nodes=[...root.querySelectorAll('button,input')]; const r=root.getBoundingClientRect(); return {horizontal:root.scrollWidth<=root.clientWidth+1,vertical:root.scrollHeight<=root.clientHeight+1,touch:nodes.every(n=>{const b=n.getBoundingClientRect();return b.width>=43&&b.height>=43&&b.left>=r.left-1&&b.right<=r.right+1}),width:innerWidth,height:innerHeight};})()`
         );
@@ -159,16 +177,14 @@ if (!process.versions.electron) {
         assert.ok(layout.vertical, JSON.stringify(layout));
         assert.ok(layout.touch, JSON.stringify(layout));
       }
-      window.setContentSize(390, 700);
-      for (let i = 0; i < 10 && (await evaluate("innerWidth > 392 || innerHeight < 695")); i++) await pause();
+      await setViewport(390, 700);
       const portrait = await evaluate(`(() => {
         const art = document.querySelector('.artwork').getBoundingClientRect();
         const title = document.querySelector('.track-panel').getBoundingClientRect();
         return { artHeight: art.height, artBottom: art.bottom, titleTop: title.top, width: innerWidth, height: innerHeight };
       })()`);
       assert.ok(portrait.artHeight >= 140 && portrait.artBottom <= portrait.titleTop + 1, `Phone portrait stacks artwork: ${JSON.stringify(portrait)}`);
-      window.setContentSize(869, 435);
-      await pause();
+      await setViewport(869, 435);
       await evaluate("document.querySelector('[aria-label=Pause]').click()");
       await pause();
       assert.equal(commands.at(-1)[0], "playPause");
@@ -177,11 +193,81 @@ if (!process.versions.electron) {
       );
       await pause();
       assert.deepEqual(commands.at(-1), ["setVolume", 72]);
+      player.volume = 72;
       await evaluate(
         "(()=>{const v=document.querySelector('[aria-label=\"Playback position\"]');v.value='100';v.dispatchEvent(new Event('input',{bubbles:true}));v.dispatchEvent(new Event('change',{bubbles:true}));})()"
       );
       await pause();
       assert.deepEqual(commands.at(-1), ["seekTo", 100]);
+      const playButtonTop = () => evaluate("document.querySelector('.transport .play').getBoundingClientRect().top");
+      const beforeAd = await playButtonTop();
+      await evaluate(`(() => {
+        const seek = document.querySelector('[aria-label="Playback position"]');
+        seek.value = '175';
+        seek.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      const showAd = async (autoSkipAds, adMuted, muted = false) => {
+        window.webContents.send("smallDisplay:state", { ...player, adPlaying: true, autoSkipAds, adMuted, muted });
+        await pause();
+        const ad = await evaluate(`(() => {
+          const status = document.querySelector('.ad-status[role="status"]');
+          const rect = status.getBoundingClientRect();
+          const badge = status.querySelector('strong').getBoundingClientRect();
+          return {
+            text: Array.from(status.children, element => element.innerText).join(' '),
+            gap: badge.top - document.querySelector('.transport').getBoundingClientRect().bottom,
+            fits: rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight && status.scrollWidth <= status.clientWidth && status.scrollHeight <= status.clientHeight,
+            timeline: !!document.querySelector('.seek-row'),
+            muteLabel: document.querySelector('.volume-control button').getAttribute('aria-label'),
+            volume: document.querySelector('.volume-control output').innerText,
+            guarded: [...document.querySelectorAll('.transport button:not(.play)')].every(button => button.disabled)
+          };
+        })()`);
+        assert.equal(ad.text, (adMuted ? "Ad muted" : "Ad") + (autoSkipAds ? " Auto-skip when available" : ""));
+        assert.ok(ad.fits, "ad status fits the display");
+        assert.ok(ad.gap >= 8, "ad badge should be clear of playback controls, gap: " + ad.gap);
+        assert.equal(ad.timeline, false, "never show the song timeline during an ad");
+        assert.equal(ad.muteLabel, muted ? "Unmute" : "Mute", "temporary ad mute does not change the user's mute control");
+        assert.equal(ad.volume, muted ? "Muted" : player.volume + "%");
+        assert.ok(ad.guarded);
+      };
+      const commandCount = commands.length;
+      for (const [autoSkipAds, adMuted] of [[true, false], [false, false], [false, true], [true, true]]) {
+        await showAd(autoSkipAds, adMuted);
+        assert.equal(await playButtonTop(), beforeAd);
+      }
+      assert.equal(commands.length, commandCount, "ad updates do not issue volume, mute or seek commands");
+      const adPreview = path.join(directory, "small-display-ad.png");
+      await fs.promises.writeFile(adPreview, (await window.webContents.capturePage()).toPNG());
+      console.log("Ad preview:", adPreview);
+      await evaluate("document.querySelector('.volume-control button').click()");
+      await pause();
+      assert.equal(commands.at(-1)[0], "mute", "user mute still works during temporary ad mute");
+      await showAd(false, false, true);
+      window.webContents.send("smallDisplay:state", { ...player, progress: 68 });
+      await pause();
+      assert.equal(await evaluate("!!document.querySelector('.ad-status')"), false);
+      assert.equal(await evaluate("document.querySelector('.seek-row input:enabled').valueAsNumber"), 68, "restore latest track time, not the interrupted drag");
+      assert.equal(await playButtonTop(), beforeAd);
+      const noTrack = { ...player, ready: false, playing: false, duration: 0, progress: 0 };
+      window.webContents.send("smallDisplay:state", noTrack);
+      await pause();
+      assert.ok(await evaluate("document.querySelector('.transport .play').disabled"), "Play remains disabled when nothing is loaded");
+      window.webContents.send("smallDisplay:state", { ...noTrack, adPlaying: true });
+      await pause();
+      assert.equal(await evaluate("document.querySelectorAll('.transport button:enabled').length"), 1, "only Play is available during pre-roll");
+      const beforePlay = commands.length;
+      await evaluate("document.querySelector('.transport [aria-label=Play]').click()");
+      await pause();
+      assert.equal(commands.length, beforePlay + 1);
+      assert.equal(commands.at(-1)[0], "playPause", "a paused pre-roll can start before the first track loads");
+      for (const [width, height] of [[800, 480], [869, 410], [480, 360], [320, 360], [390, 700]]) {
+        await setViewport(width, height);
+        await showAd(true, true);
+      }
+      assert.ok(await evaluate("innerWidth < innerHeight"), "ad status tested in portrait");
+      await setViewport(869, 435);
+      console.log("PASS: Echo Show and portrait ad mute, independent auto-skip hint, volume controls and playback recovery");
       window.webContents.send("smallDisplay:state", { ...player, live: true });
       await pause();
       assert.ok(await evaluate("document.querySelector('[aria-label=\"Playback position\"]').disabled"));
@@ -249,8 +335,7 @@ if (!process.versions.electron) {
       await pause();
       assert.deepEqual(searches, ["drum & bass"]);
       assert.equal(backRequests, 1);
-      window.setContentSize(320, 360);
-      await pause();
+      await setViewport(320, 360);
       const browseFit = await evaluate(`(() => {
         const bar = document.querySelector('.browse-toolbar');
         const search = document.querySelector('.search-bar').getBoundingClientRect();
@@ -261,8 +346,7 @@ if (!process.versions.electron) {
       assert.ok(Math.abs(browseFit.bottom - browseFit.height) <= 1, "Navigation is anchored to the bottom");
       assert.ok(Math.abs(browseFit.searchHeight - 56) <= 1);
       assert.ok(Math.abs(browseFit.tabsHeight - 60) <= 1);
-      window.setContentSize(869, 435);
-      await pause();
+      await setViewport(869, 435);
       await evaluate("document.querySelector('.browse-toolbar [aria-label=\"Now playing\"]').click()");
       await pause();
       assert.ok(await evaluate("!!document.querySelector('.small-player')"));

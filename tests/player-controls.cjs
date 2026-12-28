@@ -29,6 +29,12 @@ if (!process.versions.electron) {
           }
         ]
       });
+    await require("esbuild").build({
+      entryPoints: [path.join(__dirname, "../src/main/ad-protection.ts")],
+      outfile: path.join(dir, "ad-protection.cjs"),
+      bundle: true,
+      platform: "node"
+    });
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const result = require("node:child_process").spawnSync(require("electron"), [__filename, preload, dir], { env, stdio: "inherit" });
@@ -54,9 +60,12 @@ if (!process.versions.electron) {
     return settings[key];
   });
   ipcMain.handle("ytmView:getIntegrationScripts", () => ({}));
+  const { setAdBlocking, AdMute } = require(path.join(process.argv[3], "ad-protection.cjs"));
+  const adMute = new AdMute();
   let latestStoreState;
-  ipcMain.on("ytmView:storeStateChanged", (_event, ...args) => {
+  ipcMain.on("ytmView:storeStateChanged", (event, ...args) => {
     latestStoreState = args;
+    adMute.sync(event.sender, args[4]);
   });
 
   function fixture(mode) {
@@ -69,15 +78,19 @@ if (!process.versions.electron) {
           </div>
         </div>
         <ytmusic-player-bar><ytmusic-like-button-renderer></ytmusic-like-button-renderer></ytmusic-player-bar>
+        <ytmusic-player-page><ytmusic-player><div id="movie_player"></div></ytmusic-player></ytmusic-player-page>
       </ytmusic-app-layout>
       <ytmusic-popup-container style="display:block"><yt-bubble-hint-renderer>Start playback</yt-bubble-hint-renderer></ytmusic-popup-container>
       <script>
         window.calls = []; window.events = {};
-        window.state = {player:{volume:50,muted:false,adPlaying:false},likeStatus:{videos:{}},queue:{items:[],automixItems:[]}};
+        const scenario = new URL(location.href).searchParams.get("startup");
+        window.response = scenario === 'loading' ? undefined : {videoDetails:Object.freeze({videoId:'fixture', lengthSeconds:'300'})};
+        window.state = {player:{volume:50,muted:false,adPlaying:scenario === "ad"},likeStatus:{videos:{}},queue:{items:[],automixItems:[]}};
         document.addEventListener('yt-navigate', e => calls.push(['navigate', e.detail.endpoint?.watchEndpoint?.videoId]));
         const api = {
-          isReady:()=>true, getPlayerResponse:()=>({videoDetails:{videoId:'fixture'}}), getPlaylistId:()=>'',
-          addEventListener:(name,fn)=>{(events[name] ||= []).push(fn)}, removeEventListener:()=>{},
+          isReady:()=>true, getPlayerResponse:()=>response, getPlayerState:()=>2, getPlaylistId:()=>'',
+          addEventListener:(name,fn)=>{(events[name] ||= []).push(fn)},
+          removeEventListener:(name,fn)=>{events[name] = events[name].filter(handler=>handler!==fn)},
           getVolume:()=>state.player.volume,
           setVolume:v=>{state.player.volume=v; calls.push(['volume',v])},
           playVideo:()=>{
@@ -102,7 +115,7 @@ if (!process.versions.electron) {
         like.data={likeStatus:'INDIFFERENT',serviceEndpoints:['LIKE','DISLIKE','INDIFFERENT'].map(status=>({likeEndpoint:{status}}))};
         likeElement.addEventListener('yt-action',e=>calls.push(['like',e.detail.args[1].likeEndpoint.status]));
         window.subscribers=[];
-        const store={getState:()=>state, subscribe:fn=>subscribers.push(fn), dispatch:action=>{
+        const store={getState:()=>state, subscribe:fn=>{subscribers.push(fn);return ()=>{subscribers=subscribers.filter(cb=>cb!==fn)}}, dispatch:action=>{
           if(action.type==='SET_VOLUME') state.player.volume=action.payload;
           if(action.type==='SET_MUTED') state.player.muted=action.payload;
           if(action.type==='SET_REPEAT') calls.push(['repeat',action.payload]);
@@ -139,6 +152,48 @@ if (!process.versions.electron) {
       assert.deepEqual(settingsRequests, [], "Sign-in and other non-music documents must not request app settings");
       console.log("PASS: music bridge stays off consent, sign-in, and alternate-port documents");
 
+      settings.state.lastVideoId = "fixture";
+      settings.state.lastVideoProgress = 107;
+      for (const scenario of ["ad", "loading", "ready"]) {
+        const win = new BrowserWindow({
+          show: false,
+          webPreferences: { preload: process.argv[2], sandbox: true, contextIsolation: true, backgroundThrottling: false }
+        });
+        const evaluate = code => win.webContents.executeJavaScript(code);
+        const progress = [];
+        const receivedProgress = (_event, seconds) => progress.push(seconds);
+        ipcMain.on("ytmView:videoProgressChanged", receivedProgress);
+        const loaded = new Promise(resolve => ipcMain.once("ytmView:loaded", resolve));
+        settingsRequests.length = 0;
+        await win.loadURL("https://music.youtube.com/watch?v=fixture&startup=" + scenario);
+        await loaded;
+        assert.deepEqual(settingsRequests.sort(), ["appearance", "playback", "shortcuts", "state"], "Each section is read only once");
+        if (scenario === "ad") {
+          assert.equal(win.webContents.isAudioMuted(), true);
+          await evaluate("events.onStateChange.forEach(fn => fn(1)); events.onVideoProgress.forEach(fn => fn(4))");
+          assert.deepEqual(await evaluate("calls"), [], "An ad must not consume the saved position");
+          await evaluate("state.player.adPlaying = false; subscribers.forEach(fn => fn())");
+          assert.equal(win.webContents.isAudioMuted(), false);
+        } else if (scenario === "loading") {
+          assert.deepEqual(await evaluate("calls"), [], "A watch page can load before track metadata is available");
+          await evaluate("response={videoDetails:{videoId:'not-the-saved-track'}};events.onStateChange.forEach(fn => fn(2))");
+          assert.deepEqual(await evaluate("calls"), [], "Never seek an unrelated song");
+          await evaluate(`
+            response={videoDetails:Object.freeze({videoId:'fixture',lengthSeconds:'300'})};
+            bar.currentItem={title:{runs:[{text:"Partial title"}]}};
+            events.onVideoDataChange.forEach(fn=>fn({playertype:1,type:"dataupdated"}));
+          `);
+        }
+        await evaluate("events.onStateChange.forEach(fn => fn(1)); events.onVideoProgress.forEach(fn => fn(0))");
+        assert.deepEqual(await evaluate("calls"), [["seek", 107]], scenario + ": restore once to the saved track");
+        assert.deepEqual(progress, [107], "No stale ad or startup progress should overwrite the restored position");
+        ipcMain.removeListener("ytmView:videoProgressChanged", receivedProgress);
+        win.destroy();
+      }
+      delete settings.state.lastVideoId;
+      delete settings.state.lastVideoProgress;
+      console.log("PASS: one startup settings snapshot, direct watch resume, delayed metadata, pre-roll and wrong-song protection");
+
       for (mode of ["direct", "inst", "polymerController"]) {
         const win = new BrowserWindow({
           show: false,
@@ -159,6 +214,29 @@ if (!process.versions.electron) {
         assert.deepEqual(await firstStoreUpdate, { items: [], automixItems: [] }, "Initial queue must reach the main process");
         assert.equal(await evaluate("getComputedStyle(document.querySelector('ytmusic-guide-renderer')).display"), "none");
         if (mode === "direct") {
+          await evaluate(`(() => {
+            window.icons = [];
+            window.menuReads = 0;
+            bar.getMenuRenderer = () => {
+              menuReads++;
+              return {items:[{toggleMenuServiceItemRenderer:{
+                defaultIcon:{iconType:'BOOKMARK_BORDER'},
+                defaultServiceEndpoint:{feedbackEndpoint:{feedbackToken:'add'}},
+                toggledServiceEndpoint:{feedbackEndpoint:{feedbackToken:'remove'}}
+              }}]};
+            };
+            document.querySelector('.library-button').setters = {data:()=>{}, iconName:icon=>icons.push(icon)};
+            window.refreshMenu = () => { for(let i=0;i<50;i++) subscribers.forEach(fn=>fn()); };
+            refreshMenu();
+          })()`);
+          await new Promise(resolve => setTimeout(resolve, 50));
+          assert.equal(await evaluate("menuReads"), 1, "Bulk changes must only read the menu once per batch");
+          await evaluate("refreshMenu()");
+          await new Promise(resolve => setTimeout(resolve, 50));
+          assert.deepEqual(await evaluate("icons"), ["yt-sys-icons:library_add"], "Unrelated updates must not repaint the library icon");
+          await evaluate("state.toggleStates={feedbackToggleStates:{add:true}}; refreshMenu()");
+          await new Promise(resolve => setTimeout(resolve, 50));
+          assert.deepEqual(await evaluate("icons"), ["yt-sys-icons:library_add", "yt-sys-icons:library_saved"]);
           const created = [];
           const progress = [];
           const videos = [];
@@ -259,6 +337,28 @@ if (!process.versions.electron) {
         assert.equal(latestStoreState[2], 42, `${mode}: volume state reaches companion integrations`);
         assert.equal(latestStoreState[3], false, `${mode}: mute state reaches companion integrations`);
         if (mode === "direct") {
+          // The HTTPS protocol handler serves every request locally. Exercise
+          // Electron's actual URL matching without contacting any ad hosts.
+          const canLoad = url => win.webContents.executeJavaScript(
+            `fetch(${JSON.stringify(url)}, {mode:"no-cors", cache:"no-store"}).then(() => true, () => false)`
+          );
+          const adUrls = [
+            "/pagead/ads?fixture=1",
+            "/youtubei/v1/player/ad_break?key=fixture",
+            "/get_midroll_info",
+            "https://googleads.g.doubleclick.net/pagead/ads"
+          ];
+          for (const url of adUrls) assert.equal(await canLoad(url), true, "Blocking defaults off: " + url);
+          setAdBlocking(win.webContents.session, true);
+          for (const url of adUrls) assert.equal(await canLoad(url), false, "Block " + url);
+          for (const url of [
+            "/youtubei/v1/player?key=fixture", "/youtubei/v1/player/ad_breakfast", "/watch?v=example",
+            "/search?q=doubleclick.net", "https://example.googlevideo.com/videoplayback",
+            "https://accounts.google.com/ServiceLogin", "https://doubleclick.net.example.org/pagead/ads"
+          ]) assert.equal(await canLoad(url), true, "Do not block " + url);
+          setAdBlocking(win.webContents.session, false);
+          assert.equal(await canLoad(adUrls[0]), true, "Turning off blocking takes effect without reloading");
+          console.log("PASS: live Electron ad filtering in a hidden music view, playback and sign-in unaffected");
           const updateStore = async expression => {
             const received = new Promise(resolve => ipcMain.once("ytmView:storeStateChanged", (_event, ...args) => resolve(args)));
             await evaluate(expression + "; subscribers.forEach(fn=>fn())");
@@ -271,6 +371,82 @@ if (!process.versions.electron) {
           assert.equal(volume, 57);
           assert.equal((await updateStore("state.queue = null"))[0], null, "Explicitly removed queues must be cleared");
           await updateStore("state.queue = {items:[],automixItems:[]}");
+          const beforeAds = await evaluate("calls");
+          const waitFor = async condition => {
+            for (let i = 0; i < 80; i++) {
+              if (await evaluate(condition)) return;
+              await new Promise(resolve => setTimeout(resolve, 25));
+            }
+            assert.fail("Ad test timed out waiting for " + condition);
+          };
+          const delay = () => new Promise(resolve => setTimeout(resolve, 420));
+          const setAutoSkip = (autoSkipAds, compactMode = false) => {
+            win.webContents.send("settings:stateChanged", {
+              ...settings,
+              playback: { ...settings.playback, autoSkipAds },
+              appearance: { smallDisplayMode: !compactMode, compactMode }
+            }, settings);
+          };
+          await evaluate(`(() => {
+            window.adClicks = [];
+            window.movie = document.querySelector('#movie_player');
+            movie.innerHTML = '<button class="ytp-next-button">Next</button><button class="ytp-ad-button">Visit advertiser</button>';
+            document.body.insertAdjacentHTML("beforeend", '<button class="ytp-skip-ad-button">Outside</button>');
+            document.addEventListener("click", e => {
+              e.preventDefault();
+              adClicks.push(e.target.textContent);
+            });
+          })()`);
+          assert.equal((await updateStore("state.player.adPlaying = true"))[4], true);
+          assert.equal(win.webContents.isAudioMuted(), true, "Mute while waiting for a skip button");
+          assert.deepEqual(await evaluate("[state.player.volume, state.player.muted]"), [57, false]);
+          await delay();
+          assert.deepEqual(await evaluate("adClicks"), [], "Unskippable ads and unrelated buttons are left alone");
+          await evaluate(`movie.insertAdjacentHTML("beforeend",
+            '<a role="button" href="#sponsor" class="ytp-skip-ad-button">Visit</a>' +
+            '<div style="display:none"><button class="ytp-ad-skip-button">Countdown</button></div>' +
+            '<button class="ytp-ad-skip-button-modern" aria-disabled="true">Locked</button>' +
+            '<button class="ytp-skip-ad-button" disabled>Überspringen</button>')`);
+          await delay();
+          assert.deepEqual(await evaluate("adClicks"), [], "Countdown controls are not yet actionable");
+          await evaluate("movie.lastElementChild.disabled = false");
+          await waitFor("adClicks.length === 1");
+          await delay();
+          assert.deepEqual(await evaluate("adClicks"), ["Überspringen"], "Click once even if the ad lingers, regardless of language");
+          await evaluate(`movie.innerHTML = '<button class="ytp-ad-skip-button-modern">Second</button>'`);
+          await waitFor("adClicks.length === 2");
+          await updateStore("state.player.adPlaying = false");
+          assert.equal(win.webContents.isAudioMuted(), false, "Music must be audible again");
+          assert.deepEqual(await evaluate("[state.player.volume, state.player.muted]"), [57, false]);
+          await evaluate(`movie.innerHTML = '<button class="ytp-ad-skip-button">Compact</button>'`);
+          await delay();
+          assert.equal(await evaluate("adClicks.length"), 2, "Ad controls left behind during a song must not be clicked");
+          setAutoSkip(false, true);
+          await waitFor("getComputedStyle(document.querySelector('ytmusic-player-page')).display === 'none'");
+          const observedAd = new Promise(resolve => ipcMain.once("ytmView:storeStateChanged", (_event, ...args) => resolve(args[4])));
+          await evaluate("movie.classList.add('ad-showing')");
+          assert.equal(await observedAd, true, "Embedded video ad changes reach Small Display without a music store change");
+          assert.equal(win.webContents.isAudioMuted(), true, "Auto-mute works with skipping disabled");
+          await delay();
+          assert.equal(await evaluate("adClicks.length"), 2, "Live opt-out stops auto-skip");
+          setAutoSkip(true, true);
+          await waitFor("adClicks.length === 3");
+          assert.deepEqual(await evaluate("adClicks"), ["Überspringen", "Second", "Compact"]);
+          await evaluate("movie.classList.remove('ad-showing')");
+          await delay();
+          assert.equal(latestStoreState[4], false);
+          assert.equal(win.webContents.isAudioMuted(), false, "Removing the ad marker releases mute");
+          setAutoSkip(true);
+          await waitFor("!document.body.classList.contains('ytmd-compact')");
+          win.webContents.setAudioMuted(true);
+          await updateStore("state.player.adPlaying = true");
+          await waitFor("adClicks.length === 4");
+          await updateStore("state.player.adPlaying = false");
+          assert.equal(win.webContents.isAudioMuted(), true, "Leave a pre-existing page mute alone");
+          win.webContents.setAudioMuted(false);
+          assert.equal(await evaluate("adClicks.at(-1)"), "Compact", "The same DOM button can be reused for a later ad");
+          assert.deepEqual(await evaluate("calls"), beforeAds, "Never seek, pause, or advance the music queue to skip an ad");
+          console.log("PASS: hidden and compact ad controls, disabled countdown, consecutive ads, live opt-out, music unaffected");
         }
         const playlistReply = new Promise(resolve => ipcMain.once(`ytmView:getPlaylists:response:${mode}`, (_event, value) => resolve(value)));
         win.webContents.send("ytmView:getPlaylists", mode);
@@ -299,6 +475,14 @@ if (!process.versions.electron) {
         await send("setVolume", 101);
         await send("setVolume", "invalid");
         assert.deepEqual(await evaluate("calls.at(-1)"), ["replacement"], "Invalid volume commands must be ignored");
+        await evaluate("document.dispatchEvent(new Event('playing')); document.dispatchEvent(new Event('playing'))");
+        assert.deepEqual(
+          await evaluate("Object.fromEntries(Object.entries(events).map(([key,list])=>[key,list.length]))"),
+          {onVideoProgress:1, onVideoDataChange:1, onStateChange:1},
+          "An API replacement must not duplicate listeners"
+        );
+        await evaluate("window.dispatchEvent(new Event('pagehide'))");
+        assert.equal(await evaluate("Object.values(events).flat().length + subscribers.length"), 0, "Player and store hooks stop on exit");
         console.log(`PASS: ${mode} player commands, early queue, state reporting and API replacement`);
         win.destroy();
       }

@@ -62,6 +62,9 @@ export default class Enhancements {
     const settings = this.integrationSettings;
     const videoId = state.videoDetails?.id ?? "";
     this.listeningSession.update(state);
+    // Platform ads are not tracks or SponsorBlock segments. Their progress
+    // must not trigger a seek, an export, or a play count for the song.
+    if (state.adPlaying) return;
     if (this.listenSequence !== this.listeningSession.sequence) {
       this.listenSequence = this.listeningSession.sequence;
       this.listenSubmitted = false;
@@ -82,7 +85,7 @@ export default class Enhancements {
     if (settings.nowPlayingExportEnabled && Date.now() - this.lastExport >= 1_000) void this.exportNowPlaying(state);
 
     const duration = state.videoDetails?.durationSeconds ?? 0;
-    if (settings.listenBrainzEnabled && videoId && state.trackState === VideoState.Playing && !state.adPlaying) {
+    if (settings.listenBrainzEnabled && videoId && state.trackState === VideoState.Playing) {
       if (!this.playingNowSent) {
         this.playingNowSent = true;
         void this.submitListen(state, "playing_now");

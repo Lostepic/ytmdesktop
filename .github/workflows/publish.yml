@@ -65,12 +65,17 @@ jobs:
       - run: corepack enable
       - name: Verify release tag matches the app version
         run: node -e "if (process.env.RELEASE_TAG !== 'v' + require('./package.json').version) throw new Error('Release tag must match package.json version')"
+      - name: Bind build and provenance to the selected source
+        shell: bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "::error::Run this workflow from the tagged commit"; exit 1; }
       - run: yarn install --immutable
       - name: Check release code and run unit tests
         if: runner.os == 'Linux'
         run: |
           yarn check
           yarn test:unit
+          yarn npm audit --recursive --no-deprecations --severity moderate
       - name: Prepare Windows code signing certificate
         if: runner.os == 'Windows' && env.HAS_WINDOWS_CERTIFICATE == 'true'
         shell: pwsh
@@ -89,16 +94,15 @@ jobs:
         if: always() && runner.os == 'Windows' && env.WINDOWS_CERTIFICATE_FILE != ''
         shell: pwsh
         run: Remove-Item -Force -ErrorAction SilentlyContinue $env:WINDOWS_CERTIFICATE_FILE
-      - name: Check Windows installer contents and signing status
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./tests/windows-installer.ps1 -RequireSigning:($env:HAS_WINDOWS_CERTIFICATE -eq 'true')
-      - name: Verify packaged Windows startup before publishing
-        if: runner.os == 'Windows'
-        run: yarn test:windows-startup
       - name: Build, verify, and archive macOS application
         if: runner.os == 'macOS'
         run: bash config/package-macos.sh "${{ matrix.arch }}"
+      - uses: ./.github/actions/check-package
+      - name: Record checked source and application archive
+        shell: bash
+        run: |
+          git rev-parse HEAD > out/make/source.commit
+          node -e "const fs=require('node:fs'); const files=fs.globSync('out/YTM Desktop-*/{resources,*.app/Contents/Resources}/app.asar'); if(files.length!==1) throw new Error('Expected one staged app archive'); console.log(require('node:crypto').createHash('sha256').update(fs.readFileSync(files[0])).digest('hex'))" > out/make/app.sha256
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.artifact }}
@@ -112,6 +116,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -122,13 +128,23 @@ jobs:
           pattern: release-*
           path: artifacts
           merge-multiple: false
-      - name: Publish release assets
+      - name: Validate packages and upload the verified draft
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           export LC_ALL=C
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "::error::Tag moved during build"; exit 1; }
+          for target in windows-x64 linux-x64 macos-x64 macos-arm64; do
+            directory="artifacts/release-$target"
+            [[ "$(<"$directory/source.commit")" == "$GITHUB_SHA" ]] || { echo "::error::Source mismatch: $target"; exit 1; }
+            digest=$(<"$directory/app.sha256")
+            [[ "$digest" =~ ^[0-9a-f]{64}$ && "$digest" == "${payload:-$digest}" ]] || { echo "::error::Different app.asar in $target"; exit 1; }
+            payload=$digest
+          done
+          echo "All packages contain the same app.asar: $payload" >> "$GITHUB_STEP_SUMMARY"
           node <<'NODE'
           const fs = require('node:fs');
           const version = process.env.RELEASE_TAG.replace(/^v/, '');
@@ -144,7 +160,7 @@ jobs:
             "youtube-music-desktop-app_${version}_amd64.deb" "youtube-music-desktop-app-${version}-1.x86_64.rpm")
 
           # Keep artifacts separate until we can reject collisions, including GitHub's space-to-dot normalization.
-          mapfile -d '' files < <(find artifacts ! -type d -print0)
+          mapfile -d '' files < <(find artifacts ! -type d ! -name source.commit ! -name app.sha256 -print0)
           [[ ${#files[@]} == ${#names[@]} ]] || { echo "::error::Expected exactly seven release files"; exit 1; }
           mkdir uploads
           for file in "${files[@]}"; do
@@ -174,8 +190,19 @@ jobs:
 
           gh release upload "$RELEASE_TAG" "${repo[@]}" "${names[@]}" SHA256SUMS --clobber
           # Compare the entire draft, including the manifest itself, before exposing it to the updater.
-          { cat SHA256SUMS; sha256sum SHA256SUMS; } | sort -k2 | awk '{print "sha256:" $1 "\t" $2}' > expected
+          { cat SHA256SUMS; sha256sum SHA256SUMS; } | sort -k2 | awk '{print "sha256:" $1 "\t" $2}' > ../expected
           gh release view "$RELEASE_TAG" "${repo[@]}" --json assets --jq '
-            .assets | sort_by(.name)[] | [.digest, .name] | @tsv' > uploaded
-          diff -u expected uploaded
-          gh release edit "$RELEASE_TAG" "${repo[@]}" --draft=false
+            .assets | sort_by(.name)[] | [.digest, .name] | @tsv' > ../uploaded
+          diff -u ../expected ../uploaded
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Attest the verified downloads and checksum manifest
+        if: steps.prepare.outputs.publish == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: uploads/*
+          create-storage-record: false
+      - name: Publish only after provenance is recorded
+        if: steps.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

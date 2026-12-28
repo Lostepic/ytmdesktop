@@ -139,6 +139,29 @@ function state(progress, overrides = {}) {
         url: "https://api.github.com/repos/Lostepic/ytmdesktop/releases/tags/v3.5.7", redirect: "error", credentials: "omit", body: undefined
       });
     }
+    // Simulate a replacement during hashing without relying on scheduler timing or symlink privileges.
+    const info = fs.statSync(path.join(downloads.path, setup), { bigint: true });
+    let entry = info, reads = 0, closed = false;
+    const handle = {
+      stat: async () => info,
+      read: async (buffer, offset, length) => {
+        entry = { ...info, ino: info.ino + 1n, isFile: () => true };
+        file.copy(buffer, offset, reads, reads + length);
+        reads += length;
+        return { bytesRead: length };
+      },
+      close: async () => { closed = true; }
+    };
+    const simulated = await load("verify-download.ts", async () => ({ ok: true, json: () => release }), {
+      require: name => name === "node:fs/promises" ? { open: async () => handle, lstat: async () => entry } : require(name)
+    });
+    const check = () => simulated.verifyDownload(setup, "Lostepic/ytmdesktop");
+    assert.equal((await check()).status, "unsupported", "Never report a match for a replaced path");
+    assert.equal(reads, file.length);
+    assert.ok(closed);
+    entry = { ...info, isFile: () => false };
+    assert.equal((await check()).status, "unsupported", "Reject linked downloads");
+    assert.equal(reads, file.length, "Do not read a link target");
     file[260000] = 0;
     fs.writeFileSync(path.join(downloads.path, setup), file);
     assert.equal((await verify(setup)).status, "mismatch", "Detect even a single changed byte");
